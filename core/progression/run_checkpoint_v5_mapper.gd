@@ -80,6 +80,27 @@ static func to_v5_dto(state, wire_phase: String, unit_shop: Dictionary,
 				"state": SaveSchemaV5Script.encode_int64(
 					int(rng.get("state", 0))),
 			}
+		elif key == "run_instance_id":
+			# A0.2.2: the run instance id comes from the RUN's live state
+			# -- it is the run's identity, not a property of the DTO.
+			# The v4 DTO has no such field, so the encoder falls back to
+			# the documented default.
+			var theStateInstance: String = ""
+			if state != null and "run_instance_id" in state:
+				theStateInstance = str(state.run_instance_id)
+			out["run_instance_id"] = str(
+				dto.get("run_instance_id",
+					theStateInstance if theStateInstance != ""
+					else SaveSchemaV5Script.DEFAULT_RUN_INSTANCE_ID))
+		elif key == "run_status":
+			out["run_status"] = str(
+				dto.get("run_status", SaveSchemaV5Script.DEFAULT_RUN_STATUS))
+		elif key == "pending_txn":
+			var thePending: Variant = dto.get("pending_txn", null)
+			if thePending is Dictionary:
+				out["pending_txn"] = (thePending as Dictionary).duplicate(true)
+			else:
+				out["pending_txn"] = SaveSchemaV5Script.default_pending_txn()
 		elif dto.has(key):
 			out[key] = dto[key]
 	return out
@@ -104,12 +125,25 @@ static func from_v5_dto(dto: Dictionary) -> Dictionary:
 	var state = RunStateV4MapperScript.from_v4_dto(dto)
 	if state == null:
 		return {"ok": false, "reason": "domain_state_failed"}
+	# A0.2.2: the run's identity is restored with the rest of the run.
+	# An OLD save has no instance id: it stays empty, because inventing
+	# one would change the meaning of the resume.
+	state.run_instance_id = str(dto.get(
+		"run_instance_id", SaveSchemaV5Script.DEFAULT_RUN_INSTANCE_ID))
 	var shop: Dictionary = dto.get("shop", {}) as Dictionary
 	var merchant: Dictionary = shop.get("merchant", {}) as Dictionary
 	return {
 		"ok": true,
 		"state": state,
 		"phase": str(dto.get("phase", PHASE_PREP)),
+		# A0.2.1: the three additive fields. They are NOT lost by the
+		# decode: the transaction's identity and its target must reach
+		# the recovery.
+		"run_instance_id": str(dto.get(
+			"run_instance_id", SaveSchemaV5Script.DEFAULT_RUN_INSTANCE_ID)),
+		"run_status": str(dto.get(
+			"run_status", SaveSchemaV5Script.DEFAULT_RUN_STATUS)),
+		"pending_txn": _pending_txn_of(dto),
 		"unit_shop": {"offered_ids": _string_array(shop.get("offered_ids", []))},
 		"merchant": {
 			"offered_item_ids": _string_array(
@@ -172,6 +206,14 @@ static func migrate_v4_to_v5(v4_dto: Dictionary) -> Dictionary:
 				"seed": int(v4_dto.get("seed", 0)),
 				"state": SaveSchemaV5Script.encode_int64(0),
 			}
+		elif key == "run_instance_id":
+			# A0.2.1: the v4 format has no run instance id and no
+			# transaction. The migration emits the documented defaults.
+			out["run_instance_id"] = SaveSchemaV5Script.DEFAULT_RUN_INSTANCE_ID
+		elif key == "run_status":
+			out["run_status"] = SaveSchemaV5Script.DEFAULT_RUN_STATUS
+		elif key == "pending_txn":
+			out["pending_txn"] = SaveSchemaV5Script.default_pending_txn()
 		elif v4_dto.has(key):
 			out[key] = v4_dto[key]
 	return {
@@ -188,6 +230,18 @@ static func migrate_v4_to_v5(v4_dto: Dictionary) -> Dictionary:
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
+## The pending transaction of a DTO, as a FRESH dictionary.
+##
+## The empty default is a fresh dictionary, not a shared one: the
+## decoder's result is handed to the recovery, and a shared mutable
+## default would leak one DTO's contents into another.
+static func _pending_txn_of(dto: Dictionary) -> Dictionary:
+	var theValue: Variant = dto.get("pending_txn", null)
+	if theValue is Dictionary:
+		return (theValue as Dictionary).duplicate(true)
+	return SaveSchemaV5Script.default_pending_txn()
+
 
 ## Decodes the persisted RNG machine state.
 ##

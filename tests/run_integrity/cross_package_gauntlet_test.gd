@@ -314,6 +314,12 @@ func _test_G8_the_new_run_inherits_nothing() -> void:
 	_assert(is_equal_approx(ctrl.merchant_shop.get_discount(), 0.75),
 		"the resumed run keeps its discount")
 	# The independent new run.
+	# A0.2.2: the seed's slot must be FREE -- the leftovers of a
+	# previous execution would make it OCCUPIED and the run would be
+	# refused. The suite owns its tree.
+	var theFreeRepo: Object = ctrl.get("save_repository")
+	if theFreeRepo != null:
+		theFreeRepo.delete_run(671016)
 	ctrl.start_run(671016)
 	await process_frame
 	_assert(is_equal_approx(ctrl.merchant_shop.get_discount(), 0.5),
@@ -485,6 +491,12 @@ func _make_controller(seed_value: int) -> Node:
 	await process_frame
 	ctrl.profile = MetaProfileScript.new()
 	ctrl.profile.unlocked_units = [&"warrior", &"archer"] as Array[StringName]
+	# A0.2.2: the seed's slot must be FREE -- the leftovers of
+	# a previous execution would make it OCCUPIED and the run
+	# would be refused. The suite owns its tree.
+	var theFreeRepo: Object = ctrl.get("save_repository")
+	if theFreeRepo != null:
+		theFreeRepo.delete_run(seed_value)
 	ctrl.start_run(seed_value)
 	await process_frame
 	return ctrl

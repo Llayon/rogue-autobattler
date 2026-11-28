@@ -25,9 +25,25 @@ var _passed: int = 0
 var _failed: int = 0
 
 
+## Removes every file of the isolated tree.
+##
+## A0.2.2: the suite owns its tree. The leftovers of a previous
+## execution would make the slot of a seed OCCUPIED, and the run
+## would be refused. The cleanup happens BEFORE the first test, so the
+## suite starts from a known state.
+func _clear_isolated_tree() -> void:
+	var theDir: DirAccess = DirAccess.open(ISOLATED_DIR)
+	if theDir == null:
+		return
+	for theFile in theDir.get_files():
+		DirAccess.remove_absolute(
+			ProjectSettings.globalize_path(ISOLATED_DIR + theFile))
+
+
 func _initialize() -> void:
 	DirAccess.make_dir_recursive_absolute(
 		ProjectSettings.globalize_path(ISOLATED_DIR))
+	_clear_isolated_tree()
 	await _test_A_the_new_run_has_no_map()
 	await _test_B_the_new_run_has_no_battle_runtime()
 	await _test_C_the_new_run_has_no_reward_offer()
@@ -49,6 +65,12 @@ func _test_A_the_new_run_has_no_map() -> void:
 	ctrl._enter_map()
 	_assert(ctrl.encounter_map != null, "the first run has a map")
 	# A new run.
+	# A0.2.2: the seed's slot must be FREE -- the leftovers of
+	# a previous execution would make it OCCUPIED and the run
+	# would be refused. The suite owns its tree.
+	var theFreeRepo_68: Object = 	ctrl.get("save_repository")
+	if theFreeRepo_68 != null:
+		theFreeRepo_68.delete_run(590002)
 	ctrl.start_run(590002)
 	_assert(ctrl.encounter_map == null,
 		"the new run has no map of the previous run")
@@ -61,6 +83,12 @@ func _test_B_the_new_run_has_no_battle_runtime() -> void:
 	await process_frame
 	_assert(ctrl.runner != null, "the first run has a runner")
 	_assert(ctrl.ctx != null, "the first run has a context")
+	# A0.2.2: the seed's slot must be FREE -- the leftovers of
+	# a previous execution would make it OCCUPIED and the run
+	# would be refused. The suite owns its tree.
+	var theFreeRepo_80: Object = 	ctrl.get("save_repository")
+	if theFreeRepo_80 != null:
+		theFreeRepo_80.delete_run(590004)
 	ctrl.start_run(590004)
 	_assert(ctrl.runner == null, "the new run has no runner")
 	_assert(ctrl.ctx == null, "the new run has no battle context")
@@ -72,6 +100,12 @@ func _test_C_the_new_run_has_no_reward_offer() -> void:
 	ctrl.reward.generate_offer(2)
 	_assert(ctrl.reward.offered_ids().size() > 0,
 		"the first run has a reward offer")
+	# A0.2.2: the seed's slot must be FREE -- the leftovers of
+	# a previous execution would make it OCCUPIED and the run
+	# would be refused. The suite owns its tree.
+	var theFreeRepo_91: Object = 	ctrl.get("save_repository")
+	if theFreeRepo_91 != null:
+		theFreeRepo_91.delete_run(590006)
 	ctrl.start_run(590006)
 	_assert(ctrl.reward.offered_ids().is_empty(),
 		"the new run has no reward offer")
@@ -84,6 +118,12 @@ func _test_D_the_new_run_has_no_battle_participants() -> void:
 	await process_frame
 	_assert(ctrl._battle_participants != null,
 		"the first run has the participant bridge")
+	# A0.2.2: the seed's slot must be FREE -- the leftovers of
+	# a previous execution would make it OCCUPIED and the run
+	# would be refused. The suite owns its tree.
+	var theFreeRepo_103: Object = 	ctrl.get("save_repository")
+	if theFreeRepo_103 != null:
+		theFreeRepo_103.delete_run(590008)
 	ctrl.start_run(590008)
 	_assert(ctrl._battle_participants == null,
 		"the new run has no participant bridge")
@@ -104,6 +144,12 @@ func _test_E_the_new_run_has_no_merchant_offer() -> void:
 	_assert(ctrl.merchant_shop.get_offered_count() > 0,
 		"the first run has a merchant offer")
 	# A new run.
+	# A0.2.2: the seed's slot must be FREE -- the leftovers of
+	# a previous execution would make it OCCUPIED and the run
+	# would be refused. The suite owns its tree.
+	var theFreeRepo_123: Object = 	ctrl.get("save_repository")
+	if theFreeRepo_123 != null:
+		theFreeRepo_123.delete_run(590010)
 	ctrl.start_run(590010)
 	_assert(ctrl.merchant_shop.get_offered_count() == 0,
 		"the new run has no merchant offer (got %d)"
@@ -131,6 +177,12 @@ func _make_controller(seed_value: int) -> Node:
 	ctrl.profile = MetaProfileScript.new()
 	ctrl.profile.unlocked_units = [&"warrior", &"archer", &"cleric",
 		&"mage", &"knight", &"druid"] as Array[StringName]
+	# A0.2.2: the seed's slot must be FREE -- the leftovers of
+	# a previous execution would make it OCCUPIED and the run
+	# would be refused. The suite owns its tree.
+	var theFreeRepo_150: Object = 	ctrl.get("save_repository")
+	if theFreeRepo_150 != null:
+		theFreeRepo_150.delete_run(seed_value)
 	ctrl.start_run(seed_value)
 	await process_frame
 	return ctrl

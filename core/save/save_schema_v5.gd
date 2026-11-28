@@ -29,6 +29,8 @@ const TOP_LEVEL_KEYS: Array = [
 	"schema_version",
 	"game_build",
 	"run_id",
+	"run_instance_id",
+	"run_status",
 	"seed",
 	"round_index",
 	"phase",
@@ -51,6 +53,7 @@ const TOP_LEVEL_KEYS: Array = [
 	"encounter_visited_ids",
 	"meta_modifiers",
 	"just_visited_merchant",
+	"pending_txn",
 ]
 
 ## The stable wire names of the resumable flow phases.
@@ -68,6 +71,48 @@ const PHASE_MERCHANT: String = "merchant"
 ## resume is out of scope, and GAMEOVER is not an active run.
 const RESUMABLE_PHASES: Array = [PHASE_PREP, PHASE_MAP, PHASE_REWARD, PHASE_MERCHANT]
 
+## The run's lifecycle states (A0.2).
+##
+## The PHASE contract does not change: `phase` stays inside
+## RESUMABLE_PHASES and a terminal checkpoint keeps a valid resumable
+## phase. The terminality is expressed ONLY through `run_status`.
+##
+##   "active"   -- the run is in progress; the checkpoint is resumable
+##   "finished" -- the run ended; the checkpoint is RECOVERY-ONLY and
+##                 must never be resumed
+const RUN_STATUS_ACTIVE: String = "active"
+const RUN_STATUS_FINISHED: String = "finished"
+
+## The supported run statuses.
+const RUN_STATUSES: Array = [RUN_STATUS_ACTIVE, RUN_STATUS_FINISHED]
+
+## The documented defaults for the A0.2 fields (A0.2.1).
+##
+## An OLD v5 file has none of the three fields. The wire normaliser
+## applies these defaults, so an old save keeps loading unchanged.
+const DEFAULT_RUN_INSTANCE_ID: String = ""
+const DEFAULT_RUN_STATUS: String = RUN_STATUS_ACTIVE
+
+## The transaction kinds that a pending transaction may declare.
+const TXN_KIND_TREASURE: String = "treasure"
+const TXN_KIND_END_RUN: String = "end_run"
+const TXN_KINDS: Array = [TXN_KIND_TREASURE, TXN_KIND_END_RUN]
+
+## The keys of a pending transaction. The contract is CLOSED: an
+## unknown key would be silently dropped by the wire normaliser, and a
+## silently dropped key is a silently lost transaction.
+const PENDING_TXN_KEYS: Array = ["txn_id", "kind", "target"]
+
+## The keys of the transaction's target: the ABSOLUTE values the meta
+## profile must reach when the transaction is applied.
+const PENDING_TXN_TARGET_KEYS: Array = [
+	"total_runs",
+	"total_wins",
+	"best_round",
+	"soul_currency",
+	"unlocked_units",
+]
+
 ## The top-level fields that are integers on the wire. A JSON parser
 ## returns them as floats, so the wire normalization coerces them
 ## back.
@@ -84,6 +129,8 @@ const REQUIRED_TYPES: Dictionary = {
 	"schema_version": TYPE_INT,
 	"game_build": TYPE_STRING,
 	"run_id": TYPE_STRING,
+	"run_instance_id": TYPE_STRING,
+	"run_status": TYPE_STRING,
 	"seed": TYPE_INT,
 	"round_index": TYPE_INT,
 	"phase": TYPE_STRING,
@@ -106,6 +153,7 @@ const REQUIRED_TYPES: Dictionary = {
 	"encounter_visited_ids": TYPE_ARRAY,
 	"meta_modifiers": TYPE_DICTIONARY,
 	"just_visited_merchant": TYPE_BOOL,
+	"pending_txn": TYPE_DICTIONARY,
 }
 
 
@@ -159,6 +207,41 @@ static func validate_shape(data) -> Dictionary:
 	# in the wire normaliser. A save that cannot be read back is a
 	# poison slot.
 	if result.success:
+		# The A0.2 lifecycle fields.
+		var theStatus: String = str(data.get("run_status", DEFAULT_RUN_STATUS))
+		if not (theStatus in RUN_STATUSES):
+			result.success = false
+			result.diagnostics.append(_err(
+				"unknown_run_status",
+				"run_status is not a supported status: '%s'" % theStatus,
+				"run_status"))
+		var theInstance: String = str(data.get("run_instance_id", ""))
+		if theInstance == "":
+			# An OLD save has no instance id: it is not an error, it is
+			# the documented default. The check exists so a MALFORMED
+			# instance id (a non-string) is caught by the type gate.
+			pass
+		var thePendingValue: Variant = data.get("pending_txn", {})
+		if thePendingValue is Dictionary:
+			var thePending: Dictionary = thePendingValue
+			if thePending.is_empty():
+				# No pending transaction. The terminal state REQUIRES one:
+				# a finished run without a pending transaction carries no
+				# evidence that the meta rewards are owed, so the
+				# combination is refused.
+				if theStatus == RUN_STATUS_FINISHED:
+					result.success = false
+					result.diagnostics.append(_err(
+						"finished_without_pending_txn",
+						"run_status is 'finished' but pending_txn is empty: the checkpoint carries no evidence that the meta rewards are owed",
+						"pending_txn"))
+			else:
+				var thePendingResult: Dictionary = _validate_pending_txn(thePending)
+				if not bool(thePendingResult.get("success", false)):
+					result.success = false
+					for d in thePendingResult.get("diagnostics", []):
+						result.diagnostics.append(d)
+	if result.success:
 		var rng_value: Variant = data.get("rng", {})
 		if not (rng_value is Dictionary):
 			result.success = false
@@ -190,12 +273,97 @@ static func validate_shape(data) -> Dictionary:
 	return result
 
 
+## Validates a NON-EMPTY pending transaction.
+##
+## The contract is STRICT and CLOSED:
+##
+##   - `txn_id` is required and must be a non-empty String
+##   - `kind` is required and must be one of the supported kinds
+##   - `target` is required and must be a Dictionary
+##   - an unknown key is REFUSED: the wire normaliser drops the keys it
+##     does not know, and a silently dropped key is a silently lost
+##     transaction
+##
+## The target's own keys are checked for the same reason.
+static func _validate_pending_txn(thePending: Dictionary) -> Dictionary:
+	var result: Dictionary = {
+		"success": true,
+		"diagnostics": [] as Array,
+	}
+	for theKey in PENDING_TXN_KEYS:
+		if not thePending.has(theKey):
+			result.success = false
+			result.diagnostics.append(_err(
+				"pending_txn_key_missing",
+				"pending_txn is missing the required key: %s" % theKey,
+				"pending_txn." + theKey))
+	for theKey in thePending.keys():
+		if not (theKey in PENDING_TXN_KEYS):
+			result.success = false
+			result.diagnostics.append(_err(
+				"pending_txn_unknown_key",
+				"pending_txn has an unknown key: %s" % theKey,
+				"pending_txn." + str(theKey)))
+	if not result.success:
+		return result
+	var theIdValue: Variant = thePending["txn_id"]
+	if not (theIdValue is String) or str(theIdValue) == "":
+		result.success = false
+		result.diagnostics.append(_err(
+			"pending_txn_txn_id_invalid",
+			"pending_txn.txn_id must be a non-empty String",
+			"pending_txn.txn_id"))
+	var theKindValue: Variant = thePending["kind"]
+	if not (theKindValue is String) or not (str(theKindValue) in TXN_KINDS):
+		result.success = false
+		result.diagnostics.append(_err(
+			"pending_txn_kind_invalid",
+			"pending_txn.kind must be one of the supported kinds: %s" % str(TXN_KINDS),
+			"pending_txn.kind"))
+	var theTargetValue: Variant = thePending["target"]
+	if not (theTargetValue is Dictionary):
+		result.success = false
+		result.diagnostics.append(_err(
+			"pending_txn_target_invalid",
+			"pending_txn.target must be a Dictionary",
+			"pending_txn.target"))
+		return result
+	var theTarget: Dictionary = theTargetValue
+	for theKey in theTarget.keys():
+		if not (theKey in PENDING_TXN_TARGET_KEYS):
+			result.success = false
+			result.diagnostics.append(_err(
+				"pending_txn_target_unknown_key",
+				"pending_txn.target has an unknown key: %s" % theKey,
+				"pending_txn.target." + str(theKey)))
+	for theKey in PENDING_TXN_TARGET_KEYS:
+		if not theTarget.has(theKey):
+			continue
+		var theValue: Variant = theTarget[theKey]
+		if theKey == "unlocked_units":
+			if not (theValue is Array):
+				result.success = false
+				result.diagnostics.append(_err(
+					"pending_txn_target_value_invalid",
+					"pending_txn.target.unlocked_units must be an Array",
+					"pending_txn.target.unlocked_units"))
+		elif not (theValue is int) and not (theValue is float):
+			result.success = false
+			result.diagnostics.append(_err(
+				"pending_txn_target_value_invalid",
+				"pending_txn.target.%s must be a number" % theKey,
+				"pending_txn.target." + theKey))
+	return result
+
+
 ## Returns an empty, structurally valid v5 DTO.
 static func empty_dto() -> Dictionary:
 	return {
 		"schema_version": SCHEMA_VERSION,
 		"game_build": "",
 		"run_id": "",
+		"run_instance_id": DEFAULT_RUN_INSTANCE_ID,
+		"run_status": DEFAULT_RUN_STATUS,
 		"seed": 0,
 		"round_index": 1,
 		"phase": PHASE_PREP,
@@ -218,7 +386,16 @@ static func empty_dto() -> Dictionary:
 		"encounter_visited_ids": [] as Array,
 		"meta_modifiers": {} as Dictionary,
 		"just_visited_merchant": false,
+		"pending_txn": default_pending_txn(),
 	}
+
+
+## A FRESH empty pending transaction.
+##
+## A fresh dictionary per call: a shared mutable default would leak the
+## contents of one DTO into another.
+static func default_pending_txn() -> Dictionary:
+	return {} as Dictionary
 
 
 ## ---------------------------------------------------------------------------

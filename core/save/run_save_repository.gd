@@ -397,6 +397,22 @@ static func _normalize_wire_v5(parsed: Dictionary) -> Dictionary:
 	for key in SaveSchemaV5Script.TOP_LEVEL_KEYS:
 		if parsed.has(key):
 			out[key] = parsed[key]
+	# A0.2.1: the defaults for an OLD v5 file.
+	#
+	# The old file has none of the three A0.2 fields. The canonical DTO
+	# requires them, so the normaliser -- the single place that turns a
+	# PARSED file into the canonical DTO -- applies the documented
+	# defaults. Without this the old save would fail the shape gate and
+	# stop loading.
+	#
+	# The default pending transaction is a FRESH dictionary: a shared
+	# mutable default would leak the contents of one DTO into another.
+	if not out.has("run_instance_id"):
+		out["run_instance_id"] = SaveSchemaV5Script.DEFAULT_RUN_INSTANCE_ID
+	if not out.has("run_status"):
+		out["run_status"] = SaveSchemaV5Script.DEFAULT_RUN_STATUS
+	if not out.has("pending_txn"):
+		out["pending_txn"] = SaveSchemaV5Script.default_pending_txn()
 	for key in SaveSchemaV5Script.INTEGER_FIELDS:
 		if out.has(key):
 			var r: Dictionary = SaveSchemaV5Script._wire_int(out[key])
@@ -439,6 +455,28 @@ static func _normalize_wire_v5(parsed: Dictionary) -> Dictionary:
 					nu[k] = r2.get("value", 0)
 			normalized_units.append(nu)
 		out["units"] = normalized_units
+	# A0.2.1: the pending transaction's target holds NUMBERS, and a JSON
+	# parser returns them as floats. The wire normalisation coerces them
+	# back, exactly like the other integer fields.
+	if out.has("pending_txn"):
+		var thePendingValue: Variant = out["pending_txn"]
+		if not (thePendingValue is Dictionary):
+			return {}
+		var thePending: Dictionary = thePendingValue
+		if thePending.has("target"):
+			var theTargetValue: Variant = thePending["target"]
+			if not (theTargetValue is Dictionary):
+				return {}
+			var theTarget: Dictionary = theTargetValue
+			for theTargetKey in theTarget.keys():
+				if theTargetKey == "unlocked_units":
+					continue
+				var theTargetItem: Variant = theTarget[theTargetKey]
+				if theTargetItem is float and is_equal_approx(
+						theTargetItem, round(theTargetItem)):
+					theTarget[theTargetKey] = int(round(theTargetItem))
+			thePending["target"] = theTarget
+		out["pending_txn"] = thePending
 	if out.has("encounter_visited_ids"):
 		var ids: Variant = out["encounter_visited_ids"]
 		if not (ids is Array):
@@ -1194,23 +1232,82 @@ static func list_saved_seeds_in(runs_dir_path: String) -> Array[int]:
 ##
 ## Returns true when the file is gone (including when it was not
 ## there).
+## Whether the slot of the given seed is occupied.
+##
+## A0.2.2: the check covers the generations the recovery could restore.
+## The `.commit-old` is the authoritative generation when the target is
+## missing -- the recovery restores it -- so a slot that only has a
+## `.commit-old` is NOT free: a new run would write over it and the
+## recovery would then restore the OLD generation over the new one.
+##
+## The temp and the legacy backup are NOT counted: they are not
+## authoritative generations and the recovery never restores them.
+## The path of the slot of the given seed.
+##
+## A0.2.2: the service's v1 façade writes through this path, so a test
+## that redirects the runs tree gets its own path.
+func run_path(seed_value: int) -> String:
+	return _run_path(seed_value)
+
+
+## Whether the slot of the given seed holds a checkpoint.
+##
+## A0.2.2: the target only -- the auxiliary generations are not
+## checkpoints.
+func has_run(seed_value: int) -> bool:
+	if seed_value == 0:
+		return false
+	return _ops.exists(_run_path(seed_value))
+
+
+func slot_is_occupied(seed_value: int) -> bool:
+	if seed_value == 0:
+		return true
+	var path: String = _run_path(seed_value)
+	if _ops.exists(path):
+		return true
+	return _ops.exists(path + COMMIT_OLD_SUFFIX)
+
+
 func delete_run(seed_value: int) -> bool:
 	if seed_value == 0:
 		return false
 	var path: String = _run_path(seed_value)
-	# The WHOLE slot is removed. The `.commit-old` is the authoritative
-	# generation when the target is missing -- the recovery path
-	# restores it -- so leaving it behind would resurrect the deleted
-	# slot on the next load. The temp file and the legacy backup
-	# belong to the slot as well.
-	var removed: bool = true
-	for candidate in [path, path + COMMIT_OLD_SUFFIX,
-			path + TEMP_SUFFIX, path + BACKUP_SUFFIX]:
+	# A0.2.2 / D4: the WHOLE slot is removed, and the TARGET is removed
+	# LAST.
+	#
+	# The `.commit-old` is the authoritative generation when the target
+	# is missing -- the recovery path restores it -- so leaving it
+	# behind would resurrect the deleted slot on the next load. The
+	# temp file and the legacy backup belong to the slot as well.
+	#
+	# The ORDER is the safety property: the recovery restores the
+	# `.commit-old` ONLY when the target is MISSING. While the target is
+	# still there, the recovery finds it authoritative and removes the
+	# stale `.commit-old` instead. So removing the target last means
+	# there is no window in which a deleted slot can come back.
+	#
+	# A failed removal is a CONTROLLED REFUSAL, and the cleanup STOPS
+	# at the first failure.
+	#
+	# The stop is the safety property: the target is the slot's
+	# authoritative generation, and the `.commit-old` is what the
+	# recovery restores WHEN THE TARGET IS MISSING. So a failure on any
+	# of the auxiliary generations must leave the target in place --
+	# otherwise the slot would end up with neither the target nor a
+	# removable `.commit-old`, and the recovery could restore a
+	# generation the caller believes it deleted.
+	#
+	# Nothing is declared deleted while a generation remains: the
+	# caller gets `false` and the retry finishes the job.
+	for candidate in [path + BACKUP_SUFFIX, path + TEMP_SUFFIX,
+			path + COMMIT_OLD_SUFFIX, path]:
 		if not _ops.exists(candidate):
 			continue
 		if not _ops.remove(candidate):
-			removed = false
-	return removed
+			# The cleanup STOPS here: the target stays.
+			return false
+	return true
 
 
 func _read_dict_text(path: String) -> Dictionary:

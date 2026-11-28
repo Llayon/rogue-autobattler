@@ -111,11 +111,20 @@ static func set_meta_store_for_test(theStore: Object) -> void:
 static func save_run(run: RunState) -> bool:
 	if run == null:
 		return false
+	# A0.2.2: the override is honoured here too. The v1 façade writes
+	# through the legacy `SaveSvc` path, so a test that redirects the
+	# runs tree would otherwise write into the production one.
+	if _repository_override != null:
+		return SaveSvc.save_resource(run,
+			_repository_override.run_path(run.seed))
 	return SaveSvc.save_resource(run, SaveSvc.run_path(run.seed))
 
 
 static func load_run(seed_value: int) -> RunState:
-	var res: Resource = SaveSvc.load_resource(SaveSvc.run_path(seed_value))
+	var thePath: String = SaveSvc.run_path(seed_value)
+	if _repository_override != null:
+		thePath = _repository_override.run_path(seed_value)
+	var res: Resource = SaveSvc.load_resource(thePath)
 	if res == null:
 		return null
 	if res is RunState:
@@ -142,7 +151,42 @@ static func load_run(seed_value: int) -> RunState:
 ## `SaveSvc.RUNS_DIR`. Used by the production `save_run_v4` /
 ## `load_run_v4` paths. Tests should NOT call this; they should
 ## pass their own repository into the `_with_repository` seam.
+## A0.2.2: the repository override for the tests.
+##
+## The production path builds its repository over `SaveSvc.RUNS_DIR` --
+## the REAL `user://saves/runs`. A test that exercises the production
+## path (the service's own load/save/delete) would write into the
+## developer's save tree and leave the files behind.
+##
+## The override points the service at a temporary directory instead. It
+## is the SAME seam idea as `set_meta_store_for_test`: the test injects
+## the storage, the production path stays intact.
+static var _repository_override: RefCounted = null
+
+
+## Points the service at a repository over the given directory.
+##
+## The argument is a DIRECTORY (e.g. "user://my_test_tree/runs/"), not
+## a repository instance: the test injects the STORAGE, and the
+## repository -- with its whole commit protocol -- stays the
+## production one.
+static func set_runs_dir_for_test(theDir: String) -> void:
+	if theDir == "":
+		_repository_override = null
+		return
+	DirAccess.make_dir_recursive_absolute(
+		ProjectSettings.globalize_path(theDir))
+	_repository_override = RunSaveRepositoryScript.new(theDir)
+
+
+## Clears the runs-directory override.
+static func clear_runs_dir_for_test() -> void:
+	_repository_override = null
+
+
 static func _run_repository() -> RefCounted:
+	if _repository_override != null:
+		return _repository_override
 	return RunSaveRepositoryScript.new(SaveSvc.RUNS_DIR)
 
 
@@ -213,6 +257,11 @@ static func _load_run_v4_with_repository(
 static func has_run(seed_value: int) -> bool:
 	if seed_value == 0:
 		return false
+	# A0.2.2: the override is honoured here too, so a test that
+	# redirects the runs tree sees ITS OWN tree and not the
+	# production one.
+	if _repository_override != null:
+		return _repository_override.has_run(seed_value)
 	return FileAccess.file_exists(SaveSvc.run_path(seed_value))
 
 
@@ -227,21 +276,21 @@ static func _delete_run_with_repository(seed_value: int, repository: Object) -> 
 	return bool(repository.delete_run(seed_value))
 
 
+## Removes the whole slot of a finished run.
+##
+## A0.2.2 / D4: this delegates to the repository, like every other
+## operation of the service. The previous implementation removed ONLY
+## the target file, so the `.commit-old` stayed behind and the
+## repository's own recovery path ("target missing + valid commit-old
+## -> restore") RESURRECTED the deleted slot on the next load.
+##
+## The one mechanism means the production path and the test path are
+## the same code: a test can no longer pass while the production
+## behaves differently.
 static func delete_run(seed_value: int) -> bool:
 	if seed_value == 0:
 		return false
-	var path: String = SaveSvc.run_path(seed_value)
-	if not FileAccess.file_exists(path):
-		return false
-	var dir: DirAccess = DirAccess.open(SaveSvc.RUNS_DIR)
-	if dir == null:
-		GameLog.warn("save", "delete_run: cannot open runs dir", {"path": SaveSvc.RUNS_DIR})
-		return false
-	var err: int = dir.remove(path.get_file())
-	if err != OK:
-		GameLog.warn("save", "delete_run failed", {"seed": seed_value, "err": err})
-		return false
-	return true
+	return _run_repository().delete_run(seed_value)
 
 
 ## Возвращает seed активного рана из MetaProfile (0 если нет).
@@ -267,4 +316,6 @@ static func list_runs() -> Array[int]:
 	# owns the PATHS. The service already preloads the repository, so
 	# the dependency points this way and the two parsers cannot
 	# drift.
+	if _repository_override != null:
+		return _repository_override.list_saved_seeds()
 	return RunSaveRepositoryScript.list_saved_seeds_in(SaveSvc.RUNS_DIR)

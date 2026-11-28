@@ -18,6 +18,17 @@ const ITEM_INSTANCE_SEQ_LIMIT: int = 9223372036854775807
 ## 0 is the placeholder before start_run().
 var seed: int = 0
 
+## A0.2.2: the run INSTANCE's identity.
+##
+## The seed alone does not identify a run: the slot is
+## `run_<seed>.tres`, so the same seed maps to the same slot. The
+## instance id is "<seed>:<run_instance_seq>" and tells two runs with
+## the same seed apart.
+##
+## It is EMPTY for an old save: such a save has no instance, and
+## inventing one would change the meaning of its resume.
+var run_instance_id: String = ""
+
 ## Run progression scalars.
 var round_index: int = 1
 var gold: int = 10

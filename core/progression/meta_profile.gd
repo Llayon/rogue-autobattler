@@ -24,6 +24,18 @@ const SAVE_VERSION: int = 1
 # Один активный ран в момент времени — singleplayer roguelike pattern.
 @export var current_run_seed: int = 0
 
+# A0.2.2: the durable counter of the RUN INSTANCES.
+#
+# The `run_id` is `"run_<seed>"` and the slot is `run_<seed>.tres`, so
+# the SAME seed maps to the SAME slot. The counter is what tells two
+# runs with the same seed APART: the instance id is
+# "<seed>:<run_instance_seq>".
+#
+# It is durable (it lives in the profile, which outlives every run)
+# and MONOTONIC: the counter is only ever incremented, and the id is
+# reserved BEFORE the first checkpoint of the new run.
+@export var run_instance_seq: int = 0
+
 # Настройки.
 @export var battle_speed: float = 1.0   # 1.0 / 2.0 / 4.0
 @export var show_damage_numbers: bool = true
@@ -40,6 +52,7 @@ func to_dict() -> Dictionary:
 		"total_units_killed": total_units_killed,
 		"soul_currency": soul_currency,
 		"current_run_seed": current_run_seed,
+		"run_instance_seq": run_instance_seq,
 		"battle_speed": battle_speed,
 		"show_damage_numbers": show_damage_numbers,
 	}

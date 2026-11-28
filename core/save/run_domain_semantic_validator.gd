@@ -38,6 +38,26 @@ static func validate(data: Dictionary) -> Dictionary:
 		result["success"] = false
 		return result
 
+	# A0.2.1: the lifecycle consistency.
+	#
+	# The SHAPE gate checks the pending transaction's structure; the
+	# SEMANTIC gate checks the pair: a FINISHED run must carry the
+	# pending transaction that carries the meta rewards it owes. A
+	# finished run without one is a checkpoint that says "the run
+	# ended" but carries no evidence of what is owed -- the recovery
+	# could not tell the two situations apart.
+	var theStatus: String = str(data.get("run_status", "active"))
+	var thePendingValue: Variant = data.get("pending_txn", {})
+	var thePending: Dictionary = {}
+	if thePendingValue is Dictionary:
+		thePending = thePendingValue
+	if theStatus == "finished" and thePending.is_empty():
+		result["success"] = false
+		result["diagnostics"].append(_error(
+			"finished_without_pending_txn",
+			"a finished run must carry the pending transaction with the meta rewards it owes",
+			"pending_txn"))
+
 	var unit_instance_to_idx: Dictionary = {}
 	# unit instance_id -> the item ids it lists as equipped.
 	var unit_owner_listings: Dictionary = {}

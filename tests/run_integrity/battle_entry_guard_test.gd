@@ -37,6 +37,8 @@ extends SceneTree
 
 const RunControllerScript = preload("res://core/progression/run_controller.gd")
 const RunSaveRepositoryScript = preload("res://core/save/run_save_repository.gd")
+const MetaStoreScript = preload("res://core/save/meta_store.gd")
+const SaveServiceScript = preload("res://core/save/save_service.gd")
 const MetaProfileScript = preload("res://core/progression/meta_profile.gd")
 const EncounterTypeScript = preload("res://core/encounter/encounter_type.gd")
 const RngScript = preload("res://core/utils/rng_service.gd")
@@ -50,6 +52,12 @@ var _failed: int = 0
 func _initialize() -> void:
 	DirAccess.make_dir_recursive_absolute(
 		ProjectSettings.globalize_path(ISOLATED_DIR))
+	# A0.2.2: the controllers of this suite have NO meta writer, so
+	# their `_save_meta` falls back to the service -- and that writes
+	# the PRODUCTION profile. The EXISTING meta-store seam redirects
+	# that path into an isolated directory.
+	SaveServiceScript.set_meta_store_for_test(
+		MetaStoreScript.new(ISOLATED_DIR + "meta/"))
 	await _test_A_a_merchant_visit_refuses_the_battle()
 	await _test_B_a_map_without_a_selection_refuses_the_battle()
 	await _test_C_a_map_after_a_service_refuses_the_battle()
@@ -67,6 +75,9 @@ func _initialize() -> void:
 	print("")
 	print("=== STAGE ENTRY: THE BATTLE ENTRY IS GUARDED: %d pass / %d fail ==="
 		% [_passed, _failed])
+	# A0.2.2: the seam is released, so a later suite gets the
+	# production paths.
+	SaveServiceScript.set_meta_store_for_test(null)
 	if _failed > 0:
 		quit(1)
 		return
@@ -446,6 +457,18 @@ func _test_I_the_refusal_changes_nothing() -> void:
 
 func _make_controller(seed_value: int) -> Node:
 	var ctrl: Node = await _make_empty_controller()
+	# A0.2.2: the seed's slot must be FREE. The leftovers of a previous
+	# execution of this suite would make it OCCUPIED, and the run
+	# would be refused.
+	var theRepo: RefCounted = ctrl.get("save_repository")
+	if theRepo != null:
+		theRepo.delete_run(seed_value)
+	# A0.2.2: the seed's slot must be FREE -- the leftovers of
+	# a previous execution would make it OCCUPIED and the run
+	# would be refused. The suite owns its tree.
+	var theFreeRepo: Object = ctrl.get("save_repository")
+	if theFreeRepo != null:
+		theFreeRepo.delete_run(seed_value)
 	ctrl.start_run(seed_value)
 	await process_frame
 	return ctrl

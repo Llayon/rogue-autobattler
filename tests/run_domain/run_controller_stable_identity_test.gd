@@ -24,11 +24,34 @@ const TeamScript = preload("res://core/data/team.gd")
 const BalanceScript = preload("res://core/balance.gd")
 const MetaProfileScript = preload("res://core/progression/meta_profile.gd")
 
+## A0.2.2: the suite's isolated save tree.
+##
+## The suite exercises the PRODUCTION service path (the service's own
+## load / save / delete), so it must not write into the developer's
+## `user://saves/runs`. The service's runs-directory override points it
+## at this tree instead.
+const ISOLATED_DIR: String = "user://run_domain_stable_identity/"
+
 var _passed: int = 0
 var _failed: int = 0
 
 
 func _initialize() -> void:
+	# A0.2.2: the suite writes into its OWN tree.
+	#
+	# The suite exercises the production service path, so the service's
+	# runs-directory override points it at the isolated tree. The
+	# developer's `user://saves/runs` is never written, and the user's
+	# own saves are never touched.
+	DirAccess.make_dir_recursive_absolute(
+		ProjectSettings.globalize_path(ISOLATED_DIR))
+	_clear_isolated_tree()
+	SaveServiceScript.set_runs_dir_for_test(ISOLATED_DIR)
+	# The meta profile: the same principle. The A0.1 seam points the
+	# service's meta store at the isolated tree, so the production
+	# `meta.tres` is never written.
+	SaveServiceScript.set_meta_store_for_test(
+		preload("res://core/save/meta_store.gd").new(ISOLATED_DIR + "meta/"))
 	# Each test function is a coroutine (uses `await`). Callers
 	# must `await` it to run sequentially. Without `await`, all
 	# coroutines fire concurrently, share Node lifetime boundaries,
@@ -73,6 +96,12 @@ func _test_A_fresh_starter_stable_ids() -> void:
 	var ctrl: Node = RunControllerScript.new()
 	get_root().add_child.call_deferred(ctrl)
 	await process_frame
+	# A0.2.2: the seed's slot must be FREE -- the leftovers of
+	# a previous execution would make it OCCUPIED and the run
+	# would be refused. The suite owns its tree.
+	var theFreeRepo_99: Object = 	ctrl.get("save_repository")
+	if theFreeRepo_99 != null:
+		theFreeRepo_99.delete_run(42)
 	ctrl.start_run(42)
 	var board: Array[RunUnit] = ctrl.state.get_board_units()
 	_assert(board.size() == 2, "starter has 2 board units (got %d)" % board.size())
@@ -105,6 +134,12 @@ func _test_B_duplicate_definitions_survive_move_swap() -> void:
 	var ctrl: Node = RunControllerScript.new()
 	get_root().add_child.call_deferred(ctrl)
 	await process_frame
+	# A0.2.2: the seed's slot must be FREE -- the leftovers of
+	# a previous execution would make it OCCUPIED and the run
+	# would be refused. The suite owns its tree.
+	var theFreeRepo_131: Object = 	ctrl.get("save_repository")
+	if theFreeRepo_131 != null:
+		theFreeRepo_131.delete_run(8101)
 	ctrl.start_run(8101)
 	# Empty board + bench; start_run already created 2 starters.
 	# Use .clear() which does NOT iterate (mutation-while-iterating
@@ -181,6 +216,12 @@ func _test_C_equipment_stays_with_unit_across_board_to_bench() -> void:
 	var ctrl: Node = RunControllerScript.new()
 	get_root().add_child.call_deferred(ctrl)
 	await process_frame
+	# A0.2.2: the seed's slot must be FREE -- the leftovers of
+	# a previous execution would make it OCCUPIED and the run
+	# would be refused. The suite owns its tree.
+	var theFreeRepo_207: Object = 	ctrl.get("save_repository")
+	if theFreeRepo_207 != null:
+		theFreeRepo_207.delete_run(8102)
 	ctrl.start_run(8102)
 	# Use the first board unit. Equip an item to it.
 	var first: RunUnit = ctrl.state.get_board_units()[0]
@@ -225,6 +266,12 @@ func _test_C_start_battle_bonus_does_not_jump_owner() -> void:
 	var ctrl: Node = RunControllerScript.new()
 	get_root().add_child.call_deferred(ctrl)
 	await process_frame
+	# A0.2.2: the seed's slot must be FREE -- the leftovers of
+	# a previous execution would make it OCCUPIED and the run
+	# would be refused. The suite owns its tree.
+	var theFreeRepo_251: Object = 	ctrl.get("save_repository")
+	if theFreeRepo_251 != null:
+		theFreeRepo_251.delete_run(8103)
 	ctrl.start_run(8103)
 	# Two board units. We need to know which one is which. Use the
 	# only board[0] / board[1] reference.
@@ -330,6 +377,12 @@ func _test_D_duplicate_item_definitions_have_distinct_instance_ids() -> void:
 	var ctrl: Node = RunControllerScript.new()
 	get_root().add_child.call_deferred(ctrl)
 	await process_frame
+	# A0.2.2: the seed's slot must be FREE -- the leftovers of
+	# a previous execution would make it OCCUPIED and the run
+	# would be refused. The suite owns its tree.
+	var theFreeRepo_356: Object = 	ctrl.get("save_repository")
+	if theFreeRepo_356 != null:
+		theFreeRepo_356.delete_run(8104)
 	ctrl.start_run(8104)
 	var a: RunItem = ctrl.state.create_item(&"potion_strength")
 	var b: RunItem = ctrl.state.create_item(&"potion_strength")
@@ -381,6 +434,12 @@ func _test_E_v4_save_resume_preserves_identity() -> void:
 	var ctrl: Node = RunControllerScript.new()
 	get_root().add_child.call_deferred(ctrl)
 	await process_frame
+	# A0.2.2: the seed's slot must be FREE -- the leftovers of
+	# a previous execution would make it OCCUPIED and the run
+	# would be refused. The suite owns its tree.
+	var theFreeRepo_407: Object = 	ctrl.get("save_repository")
+	if theFreeRepo_407 != null:
+		theFreeRepo_407.delete_run(8105)
 	ctrl.start_run(8105)
 	# Build a non-trivial live state.
 	var a: RunUnit = ctrl.state.get_board_units()[0]
@@ -469,6 +528,12 @@ func _test_E_allocator_continues_from_first_unused_after_resume() -> void:
 	var ctrl: Node = RunControllerScript.new()
 	get_root().add_child.call_deferred(ctrl)
 	await process_frame
+	# A0.2.2: the seed's slot must be FREE -- the leftovers of
+	# a previous execution would make it OCCUPIED and the run
+	# would be refused. The suite owns its tree.
+	var theFreeRepo_495: Object = 	ctrl.get("save_repository")
+	if theFreeRepo_495 != null:
+		theFreeRepo_495.delete_run(8106)
 	ctrl.start_run(8106)
 	# Create 2 extra units, advancing the counter to 5.
 	ctrl.state.create_unit(&"warrior", 100, RunUnit.LOCATION_BENCH)
@@ -500,6 +565,12 @@ func _test_F_failed_resume_leaves_existing_state_unchanged() -> void:
 	var ctrl: Node = RunControllerScript.new()
 	get_root().add_child.call_deferred(ctrl)
 	await process_frame
+	# A0.2.2: the seed's slot must be FREE -- the leftovers of
+	# a previous execution would make it OCCUPIED and the run
+	# would be refused. The suite owns its tree.
+	var theFreeRepo_526: Object = 	ctrl.get("save_repository")
+	if theFreeRepo_526 != null:
+		theFreeRepo_526.delete_run(8107)
 	ctrl.start_run(8107)
 	var initial_seed: int = ctrl.state.seed
 	var initial_gold: int = ctrl.state.gold
@@ -537,6 +608,12 @@ func _test_F_failed_resume_leaves_existing_state_unchanged() -> void:
 	var ctrl_b: Node = RunControllerScript.new()
 	get_root().add_child.call_deferred(ctrl_b)
 	await process_frame
+	# A0.2.2: the seed's slot must be FREE -- the leftovers of
+	# a previous execution would make it OCCUPIED and the run
+	# would be refused. The suite owns its tree.
+	var theFreeRepo_563: Object = 	ctrl_b.get("save_repository")
+	if theFreeRepo_563 != null:
+		theFreeRepo_563.delete_run(8108)
 	ctrl_b.start_run(8108)
 	_assert(ctrl_b.save_now(), "save ok (8108)")
 	# Now read 9008 from a different corrupted path manually.
@@ -566,7 +643,12 @@ func _test_G_real_legacy_v1_resumes_into_live_run_domain_state() -> void:
 		"canonical v1 fixture exists at " + fixture_path)
 	var bytes: PackedByteArray = FileAccess.get_file_as_bytes(fixture_path)
 	_assert(bytes.size() > 0, "fixture bytes non-empty (got %d)" % bytes.size())
-	var prod_path: String = "user://saves/runs/run_9001.tres"
+	# A0.2.2: the fixture is installed into the ISOLATED tree, not
+	# into the production one. The MEANING is preserved: the real
+	# legacy v1 bytes are installed into the RUN DIRECTORY and the
+	# controller resumes them through the production service path --
+	# which the suite's runs-directory override points at this tree.
+	var prod_path: String = ISOLATED_DIR + "run_9001.tres"
 	# STEP 1: Drain pending deferred work from previous tests.
 	var ctrl_drain: Node = RunControllerScript.new()
 	get_root().add_child.call_deferred(ctrl_drain)
@@ -576,11 +658,11 @@ func _test_G_real_legacy_v1_resumes_into_live_run_domain_state() -> void:
 	await process_frame
 	# STEP 2: Delete all test-owned artifacts for seed 9001.
 	for suffix in ["", ".tmp", ".v4.tmp", ".commit-old", ".bak.tmp"]:
-		var sf: String = "user://saves/runs/run_9001" + suffix + ".tres"
+		var sf: String = ISOLATED_DIR + "run_9001" + suffix + ".tres"
 		if FileAccess.file_exists(sf):
 			DirAccess.remove_absolute(ProjectSettings.globalize_path(sf))
 	_assert(not FileAccess.file_exists(prod_path),
-		"production run_9001.tres does not exist before install")
+		"the isolated run_9001.tres does not exist before install")
 	# STEP 3: Install EXACT canonical fixture bytes.
 	var f_out: FileAccess = FileAccess.open(prod_path, FileAccess.WRITE)
 	_assert(f_out != null, "open production path for write: " + prod_path)
@@ -674,6 +756,12 @@ func _test_H_two_same_definition_rununits_get_distinct_battle_bindings() -> void
 	var ctrl: Node = RunControllerScript.new()
 	get_root().add_child.call_deferred(ctrl)
 	await process_frame
+	# A0.2.2: the seed's slot must be FREE -- the leftovers of
+	# a previous execution would make it OCCUPIED and the run
+	# would be refused. The suite owns its tree.
+	var theFreeRepo_705: Object = 	ctrl.get("save_repository")
+	if theFreeRepo_705 != null:
+		theFreeRepo_705.delete_run(9101)
 	ctrl.start_run(9101)
 	# Empty board + bench.
 	ctrl.state.units.clear()
@@ -734,6 +822,12 @@ func _test_I_no_new_post_battle_hp_writeback() -> void:
 	var ctrl: Node = RunControllerScript.new()
 	get_root().add_child.call_deferred(ctrl)
 	await process_frame
+	# A0.2.2: the seed's slot must be FREE -- the leftovers of
+	# a previous execution would make it OCCUPIED and the run
+	# would be refused. The suite owns its tree.
+	var theFreeRepo_765: Object = 	ctrl.get("save_repository")
+	if theFreeRepo_765 != null:
+		theFreeRepo_765.delete_run(9102)
 	ctrl.start_run(9102)
 	# Capture HP before battle.
 	var a: RunUnit = ctrl.state.get_board_units()[0]
@@ -775,6 +869,12 @@ func _test_J_heal_rest_shrine_operate_on_exact_rununit_instances() -> void:
 	var ctrl: Node = RunControllerScript.new()
 	get_root().add_child.call_deferred(ctrl)
 	await process_frame
+	# A0.2.2: the seed's slot must be FREE -- the leftovers of
+	# a previous execution would make it OCCUPIED and the run
+	# would be refused. The suite owns its tree.
+	var theFreeRepo_806: Object = 	ctrl.get("save_repository")
+	if theFreeRepo_806 != null:
+		theFreeRepo_806.delete_run(9103)
 	ctrl.start_run(9103)
 	# Empty board + bench.
 	ctrl.state.units.clear()
@@ -886,6 +986,20 @@ func _test_K_save_now_rejects_inactive_state_before_start_run() -> void:
 
 
 # === helpers ===
+
+## Removes every file of the isolated tree.
+##
+## A0.2.2: the suite owns its tree. The leftovers of a previous
+## execution would make the seed's slot OCCUPIED, and the run would be
+## refused.
+func _clear_isolated_tree() -> void:
+	var theDir: DirAccess = DirAccess.open(ISOLATED_DIR)
+	if theDir == null:
+		return
+	for theFile in theDir.get_files():
+		DirAccess.remove_absolute(
+			ProjectSettings.globalize_path(ISOLATED_DIR + theFile))
+
 
 func _cleanup(ctrl: Node) -> void:
 	ctrl.queue_free()

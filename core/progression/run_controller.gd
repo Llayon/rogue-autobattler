@@ -137,6 +137,38 @@ func _ready() -> void:
 func start_run(seed_value: int = 0) -> void:
 	if seed_value == 0:
 		seed_value = Rng.randi_range(1, 999999)
+	# A0.2.2: the ACTIVE run's slot must be FREE.
+	#
+	# The seed alone does not identify a run: the slot is
+	# `run_<seed>.tres`, so the same seed maps to the same slot. The
+	# run the PROFILE points at (current_run_seed) is the player's
+	# resumable run -- the one the Continue path offers -- and starting
+	# a new run with that seed would silently DESTROY it.
+	#
+	# The check covers the generations the recovery could restore: the
+	# target AND the `.commit-old`, which the repository restores when
+	# the target is missing. A slot that only holds a `.commit-old` is
+	# NOT free either.
+	#
+	# Every OTHER slot is free: the new run replaces it, and the commit
+	# protocol makes the target authoritative (the stale `.commit-old`
+	# becomes the slot's previous generation -- which is correct: it IS
+	# the slot's history).
+	if _theSlotIsOccupied(seed_value):
+		GameLog.warn("run", "start_run: the slot is occupied", {"seed": seed_value})
+		return
+	# A0.2.2: the instance id is reserved ATOMICALLY, before the first
+	# checkpoint of the new run.
+	#
+	# The reservation increments the durable counter and writes the
+	# MetaProfile. If the write fails, the run does NOT start: no
+	# runtime is touched and no file is overwritten. The counter's
+	# increment is lost with the failed write, which is safe: the
+	# transaction never existed, so nothing refers to that number.
+	if not _reserve_run_instance(seed_value):
+		GameLog.error("run", "start_run: the instance reservation failed",
+			{"seed": seed_value})
+		return
 	Rng.seed_run(seed_value)
 	# RI-07: the transient runtime belongs to the run, so a new run
 	# starts from a clean one. The map is the important case: it is
@@ -146,6 +178,11 @@ func start_run(seed_value: int = 0) -> void:
 	# Fresh canonical live state. Sequence counters start at 1.
 	state = RunDomainStateScript.new()
 	state.seed = seed_value
+	# A0.2.2: the run's identity. The counter was reserved (and
+	# written) BEFORE this point, so the id is durable from the very
+	# first checkpoint.
+	state.run_instance_id = "%d:%d" % [
+		seed_value, int(profile.run_instance_seq) if profile != null else 0]
 	state.gold = BalanceScript.STARTING_GOLD
 	state.round_index = 1
 	state.lives = BalanceScript.STARTING_LIVES
@@ -168,6 +205,88 @@ func start_run(seed_value: int = 0) -> void:
 	# S3.3: auto-save после создания state (если игрок сразу выйдет).
 	save_now()
 	GameLog.info("run", "Run started", {"seed": seed_value, "starting": state.units.size()})
+
+
+## The current run's instance id.
+##
+## A0.2.2: the run's identity -- "<seed>:<instance_seq>". It is empty
+## when there is no run, and it is empty for an OLD save: such a save
+## has no instance, and inventing one would change the meaning of its
+## resume.
+func run_instance_id() -> String:
+	if state == null:
+		return ""
+	return state.run_instance_id
+
+
+## Whether the slot of the given seed is occupied.
+##
+## A0.2.2: the check covers the generations the recovery could restore.
+## The `.commit-old` is the authoritative generation when the target is
+## missing -- the repository restores it -- so a slot that only has a
+## `.commit-old` is NOT free: a new run would write over it and the
+## recovery would then restore the OLD generation over the new one.
+func _theSlotIsOccupied(seed_value: int) -> bool:
+	if seed_value == 0:
+		return true
+	# A0.2.2: the slot is occupied INDEPENDENTLY of the profile's
+	# pointer.
+	#
+	# The slot is `run_<seed>.tres`, so the seed alone identifies it.
+	# An existing checkpoint there is a run that a player could still
+	# resume -- and overwriting it would destroy that run SILENTLY. The
+	# profile's `current_run_seed` says which run the player is
+	# currently on; it does not say which slots hold data.
+	#
+	# The check covers the recoverable generation too: the
+	# `.commit-old` is what the recovery restores when the target is
+	# missing, so a slot that holds only a `.commit-old` is NOT free
+	# either.
+	#
+	# A slot becomes free again when the run is FINISHED and its whole
+	# slot is deleted -- then the seed can be used again.
+	if save_repository != null:
+		return _theSlotIsOccupied_in(save_repository, seed_value)
+	# The production path: the service's repository.
+	return _theSlotIsOccupied_in(SaveService._run_repository(), seed_value)
+
+
+## The occupancy check for a given repository.
+func _theSlotIsOccupied_in(theRepo: Object, seed_value: int) -> bool:
+	if theRepo == null:
+		return false
+	if not theRepo.has_method("slot_is_occupied"):
+		# The repository without the probe: fall back to the discovery
+		# list, which covers the target.
+		if theRepo.has_method("list_saved_seeds"):
+			return (theRepo.list_saved_seeds() as Array).has(seed_value)
+		return false
+	return bool(theRepo.slot_is_occupied(seed_value))
+
+
+## Reserves the run's instance id, atomically.
+##
+## A0.2.2: the counter is durable (it lives in the MetaProfile, which
+## outlives every run) and is incremented ONLY here. The write is the
+## reservation: if it fails, the run must not start, because the
+## identity would not be durable and a later run could take the same
+## number.
+##
+## The instance id is "<seed>:<seq>". The old saves have no instance:
+## an empty id stays empty, because inventing one would change the
+## meaning of their resume.
+func _reserve_run_instance(seed_value: int) -> bool:
+	if profile == null:
+		return false
+	# The counter is incremented in MEMORY first: the write below
+	# carries the new value. If the write fails, the profile in memory
+	# is restored, so the failed reservation leaves no trace.
+	var theBefore: int = int(profile.run_instance_seq)
+	profile.run_instance_seq = theBefore + 1
+	if not _save_meta(profile):
+		profile.run_instance_seq = theBefore
+		return false
+	return true
 
 
 ## The allowed phases of every public mutation command.

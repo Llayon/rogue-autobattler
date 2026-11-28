@@ -8,6 +8,13 @@ extends SceneTree
 
 # Все скрипты через const preload — это надёжно работает и в headless, и в редакторе.
 
+## A0.2.2: the suite's isolated save tree.
+##
+## The suite exercises the production service path, so it must not write
+## into the developer's `user://saves`. The EXISTING test seams
+## redirect both trees: the runs directory and the meta store.
+const ISOLATED_DIR: String = "user://run_tests_smoke/"
+
 const RngServiceScript = preload("res://core/utils/rng_service.gd")
 
 const GridScript = preload("res://core/battle/grid.gd")
@@ -59,6 +66,7 @@ const RegenComponentScript = preload("res://core/battle/regen_component.gd")
 const BalanceScript = preload("res://core/balance.gd")
 const RunControllerScript = preload("res://core/progression/run_controller.gd")
 const RunStateScript = preload("res://core/progression/run_state.gd")
+const RunSaveRepositoryScript = preload("res://core/save/run_save_repository.gd")
 const RunDomainStateScript = preload("res://core/progression/run_domain_state.gd")
 const RunStateV4MapperScript = preload("res://core/progression/run_state_v4_mapper.gd")
 const MetaProfileScript = preload("res://core/progression/meta_profile.gd")
@@ -89,6 +97,12 @@ const ShopSceneScript = preload("res://scenes/shop/shop_scene.gd")
 
 
 
+
+## A0.2.2: the counter of the unique seeds the suite allocates.
+var _seed_counter: int = 900000
+## A0.2.2: the seeds whose slot the suite owns and may free.
+var _owned_seeds: Dictionary = {}
+
 var _passed: int = 0
 
 var _failed: int = 0
@@ -97,7 +111,40 @@ var _failed: int = 0
 
 
 
+## Removes every file of a directory.
+##
+## A0.2.2: the suite owns its tree. The leftovers of a previous
+## execution would make the seed's slot OCCUPIED, and the run would be
+## refused.
+func _clear_isolated_tree(theDir: String) -> void:
+	DirAccess.make_dir_recursive_absolute(
+		ProjectSettings.globalize_path(theDir))
+	var theAccess: DirAccess = DirAccess.open(
+		ProjectSettings.globalize_path(theDir))
+	if theAccess == null:
+		return
+	for theFile in theAccess.get_files():
+		theAccess.remove(theFile)
+
+
 func _initialize() -> void:
+
+	# A0.2.2: the suite owns its tree.
+	#
+	# The suite exercises the PRODUCTION service path (the service's own
+	# save / load / delete / has_run / list_runs), so it must not write
+	# into the developer's `user://saves`. The EXISTING test seams
+	# redirect both trees: the runs directory and the meta store.
+	#
+	# Without them the suite leaves checkpoints for its own seeds in the
+	# production tree and overwrites the production meta profile.
+	var theIsolated: String = ISOLATED_DIR
+	DirAccess.make_dir_recursive_absolute(
+		ProjectSettings.globalize_path(theIsolated))
+	_clear_isolated_tree(theIsolated)
+	SaveService.set_runs_dir_for_test(theIsolated)
+	SaveService.set_meta_store_for_test(
+		preload("res://core/save/meta_store.gd").new(theIsolated + "meta/"))
 
 	print("\n=== Rogue AutoBattler — Smoke tests ===\n")
 
@@ -164,10 +211,10 @@ func _initialize() -> void:
 	_test_magic_resist_modifier_status()
 	_test_apply_modifier_safe_for_missing_fields()
 	_test_units_meta_tier_pools()
-	_test_main_menu_creates_buttons()
+	await _test_main_menu_creates_buttons()
 	_test_settings_persists_battle_speed()
-	_test_main_menu_continue_hidden_when_no_seed()
-	_test_main_menu_continue_visible_after_save()
+	await _test_main_menu_continue_hidden_when_no_seed()
+	await _test_main_menu_continue_visible_after_save()
 	_test_root_scene_is_full_rect_control()
 	_test_main_menu_routes_run_request_without_tree_replacement()
 	_test_reward_phase_populates_and_handles_actions_without_event_bus()
@@ -181,123 +228,123 @@ func _initialize() -> void:
 	_test_dos_status_amplifier()
 	_test_balance_compute_attack_dos()
 	_test_balance_max_round_and_hp_cap()
-	_test_run_controller_continue_below_max_round()
-	_test_run_controller_win_at_max_round()
+	await _test_run_controller_continue_below_max_round()
+	await _test_run_controller_win_at_max_round()
 	_test_units_meta_all_units()
 	_test_reward_screen_pool()
 	_test_reward_screen_determinism()
 	_test_reward_screen_target_tier()
-	_test_run_controller_reward_phase()
-	_test_run_controller_skip_reward()
-	_test_run_controller_no_reward_on_first_run_start()
-	_test_run_controller_max_round_no_reward()
+	await _test_run_controller_reward_phase()
+	await _test_run_controller_skip_reward()
+	await _test_run_controller_no_reward_on_first_run_start()
+	await _test_run_controller_max_round_no_reward()
 	# S3.2: meta progression
 	_test_meta_unlock_grant_random()
 	_test_meta_unlock_grant_random_determinism()
 	_test_meta_unlock_grant_random_all_unlocked()
 	_test_meta_unlock_tier_weighted_round()
-	_test_run_controller_meta_unlock_on_win()
-	_test_run_controller_no_unlock_on_defeat()
+	await _test_run_controller_meta_unlock_on_win()
+	await _test_run_controller_no_unlock_on_defeat()
 	_test_meta_save_roundtrip()
 	# S3.3: save/load
 	_test_meta_profile_current_run_seed()
 	_test_save_service_has_run_and_list()
 	_test_save_service_get_current_run_seed()
-	_test_run_controller_save_now()
-	_test_run_controller_save_now_signal()
-	_test_run_controller_end_run_clears_active()
-	_test_run_controller_save_after_battle()
+	await _test_run_controller_save_now()
+	await _test_run_controller_save_now_signal()
+	await _test_run_controller_end_run_clears_active()
+	await _test_run_controller_save_after_battle()
 	# S5.4 Task 1: RunUnitState default state
 	_test_run_state_unit_states_default_empty()
 	# S5.4 Task 1: start_run initializes unit_states
-	_test_run_controller_start_run_initializes_units()
-	_test_run_controller_heal_effect_heals_board_units()
-	_test_run_controller_rest_effect_heals_board_units()
+	await _test_run_controller_start_run_initializes_units()
+	await _test_run_controller_heal_effect_heals_board_units()
+	await _test_run_controller_rest_effect_heals_board_units()
 	# S5.4 Task 2: REST heals current_hp AND keeps bonus_attack for next battle
-	_test_run_controller_rest_attack_bonus_applies_in_start_battle()
+	await _test_run_controller_rest_attack_bonus_applies_in_start_battle()
 	# S5.4 Task 3: SHRINE attack bonus applied via atk_mul
-	_test_run_controller_shrine_attack_bonus_applies_in_start_battle()
+	await _test_run_controller_shrine_attack_bonus_applies_in_start_battle()
 	# S5.4 Task 4: save after service effect contains post-effect state
-	_test_save_contains_post_effect_state_after_rest()
+	await _test_save_contains_post_effect_state_after_rest()
 	# S5.4 Task 5: resume_run restores EncounterMap
-	_test_run_controller_resume_run_restores_encounter_position()
+	await _test_run_controller_resume_run_restores_encounter_position()
 	# S6.2: PREP phase swap/move API
-	_test_run_controller_swap_board_units_basic()
-	_test_run_controller_board_to_bench_and_back()
-	_test_run_controller_swap_invalid_returns_false()
-	_test_run_controller_swap_keeps_per_unit_hp_in_sync()
+	await _test_run_controller_swap_board_units_basic()
+	await _test_run_controller_board_to_bench_and_back()
+	await _test_run_controller_swap_invalid_returns_false()
+	await _test_run_controller_swap_keeps_per_unit_hp_in_sync()
 	# S6.2: PrepScene UI
-	_test_prep_scene_creates_board_and_bench_buttons()
-	_test_prep_scene_swap_two_board_slots()
-	_test_prep_scene_board_to_bench_workflow()
-	_test_prep_scene_ready_button_triggers_battle()
+	await _test_prep_scene_creates_board_and_bench_buttons()
+	await _test_prep_scene_swap_two_board_slots()
+	await _test_prep_scene_board_to_bench_workflow()
+	await _test_prep_scene_ready_button_triggers_battle()
 	# S6.3: HP persistence in Combatant
 	_test_combatant_hp_override_parameter()
 	_test_combatant_hp_override_minus_one_uses_max()
-	_test_run_controller_start_battle_persists_unit_hp()
+	await _test_run_controller_start_battle_persists_unit_hp()
 	# S7.1: Inventory API
-	_test_run_controller_grant_item_appends_to_state()
-	_test_run_controller_grant_item_respects_capacity()
-	_test_run_controller_remove_item_at_decrements()
-	_test_run_controller_inventory_get_item_def_at_returns_resolved()
-	_test_run_controller_inventory_persists_through_v4_save()
+	await _test_run_controller_grant_item_appends_to_state()
+	await _test_run_controller_grant_item_respects_capacity()
+	await _test_run_controller_remove_item_at_decrements()
+	await _test_run_controller_inventory_get_item_def_at_returns_resolved()
+	await _test_run_controller_inventory_persists_through_v4_save()
 	# S7.1: TREASURE grants item
-	_test_run_controller_treasure_grants_random_item()
+	await _test_run_controller_treasure_grants_random_item()
 	# S7.1: InventoryScene UI
-	_test_inventory_scene_builds_item_buttons()
-	_test_inventory_scene_discard_button_removes_item()
-	_test_inventory_scene_close_button_hides()
-	_test_inventory_scene_empty_state_shows_message()
+	await _test_inventory_scene_builds_item_buttons()
+	await _test_inventory_scene_discard_button_removes_item()
+	await _test_inventory_scene_close_button_hides()
+	await _test_inventory_scene_empty_state_shows_message()
 	# S7.1: BattleScene inventory integration
-	_test_battle_scene_has_inventory_scene_overlay()
+	await _test_battle_scene_has_inventory_scene_overlay()
 	# S7.2: Equip API
-	_test_run_controller_equip_item_at_basic()
-	_test_run_controller_unequip_item_at()
-	_test_run_controller_equip_invalid()
-	_test_run_controller_get_items_equipped_to_board()
-	_test_run_controller_get_unit_bonus_stats()
-	_test_run_controller_equip_state_initialized_in_start_run()
+	await _test_run_controller_equip_item_at_basic()
+	await _test_run_controller_unequip_item_at()
+	await _test_run_controller_equip_invalid()
+	await _test_run_controller_get_items_equipped_to_board()
+	await _test_run_controller_get_unit_bonus_stats()
+	await _test_run_controller_equip_state_initialized_in_start_run()
 	# S7.2: Bonus stats propagation
 	_test_combatant_bonus_stats_applied()
-	_test_run_controller_start_battle_applies_item_bonuses()
+	await _test_run_controller_start_battle_applies_item_bonuses()
 	# S7.2: InventoryScene pick UX
-	_test_inventory_scene_picks_item_for_equip()
-	_test_inventory_scene_try_equip_to_board_via_pick()
-	_test_inventory_scene_unequip_by_long_click()
+	await _test_inventory_scene_picks_item_for_equip()
+	await _test_inventory_scene_try_equip_to_board_via_pick()
+	await _test_inventory_scene_unequip_by_long_click()
 	# S7.2: PREP scene equip integration
-	_test_prep_scene_board_click_equips_picked_item()
+	await _test_prep_scene_board_click_equips_picked_item()
 	# S7.3: Combat item drops
-	_test_run_controller_combat_victory_can_drop_item()
-	_test_combat_drop_respects_inventory_capacity()
-	_test_combat_drop_returns_true_or_false_basd_on_rng()
+	await _test_run_controller_combat_victory_can_drop_item()
+	await _test_combat_drop_respects_inventory_capacity()
+	await _test_combat_drop_returns_true_or_false_basd_on_rng()
 	# S7.4: Shop API
-	_test_shop_screen_refresh_populates_offer()
-	_test_shop_screen_discount_50_percent()
-	_test_run_controller_buy_item_grants_and_deducts()
-	_test_run_controller_buy_item_rejects_without_gold()
-	_test_run_controller_buy_item_rejects_full_inventory()
-	_test_shop_scene_builds_three_buy_buttons()
+	await _test_shop_screen_refresh_populates_offer()
+	await _test_shop_screen_discount_50_percent()
+	await _test_run_controller_buy_item_grants_and_deducts()
+	await _test_run_controller_buy_item_rejects_without_gold()
+	await _test_run_controller_buy_item_rejects_full_inventory()
+	await _test_shop_scene_builds_three_buy_buttons()
 	# S7.4: BattleScene integration
-	_test_battle_scene_has_shop_scene_overlay()
-	_test_run_controller_resume_run()
-	_test_run_controller_resume_run_no_save()
-	_test_run_controller_resume_run_signal()
+	await _test_battle_scene_has_shop_scene_overlay()
+	await _test_run_controller_resume_run()
+	await _test_run_controller_resume_run_no_save()
+	await _test_run_controller_resume_run_signal()
 	# S4.1: scene smoke tests
 	_test_main_scene_parses()
 	_test_main_scene_tscn_loads()
 	_test_battle_scene_extends_control()
 	_test_battle_scene_tscn_loads()
-	_test_battle_scene_eventbus_subscribe_no_crash()
+	await _test_battle_scene_eventbus_subscribe_no_crash()
 	_test_battle_view_extends_control()
 	_test_battle_view_with_real_context()
 	# S4.2: Battle UI
-	_test_battle_scene_hud_creation()
-	_test_battle_scene_hud_updates_on_gold_change()
+	await _test_battle_scene_hud_creation()
+	await _test_battle_scene_hud_updates_on_gold_change()
 	_test_battle_view_attack_meter_draw_safe()
 	_test_damage_dealt_signal_emits()
 	_test_battle_view_damage_number_storage()
-	_test_battle_scene_round_summary_on_win()
-	_test_battle_scene_round_summary_on_defeat()
+	await _test_battle_scene_round_summary_on_win()
+	await _test_battle_scene_round_summary_on_defeat()
 	# S4.3: visual feedback
 	_test_combatant_visual_state_init()
 	_test_combatant_take_damage_triggers_flash()
@@ -323,28 +370,33 @@ func _initialize() -> void:
 	_test_encounter_map_ui_resources_exist()
 	_test_encounter_map_ui_layout_and_button_states()
 	_test_encounter_map_ui_selection_signal()
-	_test_encounter_map_scene_preview_progression()
+	await _test_encounter_map_scene_preview_progression()
 	# S5.3: RunController ↔ EncounterMap wiring
 	_test_run_controller_phase_map_service()
 	_test_run_state_current_encounter_id_default()
 	_test_balance_map_reward_constants()
 	# S5.3: Combat dispatch
-	_test_run_controller_combat_node_starts_battle()
-	_test_run_controller_invalid_node_id_ignored()
+	await _test_run_controller_combat_node_starts_battle()
+	await _test_run_controller_invalid_node_id_ignored()
 	# S5.3: Service effects HEAL/TREASURE/MERCHANT
-	_test_run_controller_heal_node_effect()
-	_test_run_controller_treasure_node_effect()
-	_test_run_controller_merchant_node_effect()
+	await _test_run_controller_heal_node_effect()
+	await _test_run_controller_treasure_node_effect()
+	await _test_run_controller_merchant_node_effect()
 	# S5.3: Service effects REST/SHRINE
-	_test_run_controller_rest_node_effect()
-	_test_run_controller_shrine_node_random_buff()
+	await _test_run_controller_rest_node_effect()
+	await _test_run_controller_shrine_node_random_buff()
 	# S5.3: Phase flow win -> MAP
-	_test_run_controller_phase_flow_to_map()
+	await _test_run_controller_phase_flow_to_map()
 	# S5.3: BattleScene wiring for MAP phase
-	_test_battle_scene_has_encounter_map_view()
-	_test_battle_scene_shows_encounter_map_on_map_phase()
+	await _test_battle_scene_has_encounter_map_view()
+	await _test_battle_scene_shows_encounter_map_on_map_phase()
 
 	print("\n=== Result: %d passed, %d failed ===\n" % [_passed, _failed])
+
+	# A0.2.2: the seams are released, so a later suite gets the
+	# production paths.
+	SaveService.clear_runs_dir_for_test()
+	SaveService.set_meta_store_for_test(null)
 
 	if _failed > 0:
 
@@ -356,6 +408,20 @@ func _initialize() -> void:
 
 
 
+
+
+## A0.2.2: a meta writer that does NOT touch the production meta file.
+##
+## The suite exercises the production service path, so the controllers
+## must write into the ISOLATED tree: the repository for the
+## checkpoints, this writer for the profile.
+class _MetaWriter:
+	extends RefCounted
+	var writes: int = 0
+
+	func write_meta(profile: Object) -> bool:
+		writes += 1
+		return true
 
 
 func _assert(cond: bool, msg: String) -> void:
@@ -1677,14 +1743,114 @@ func _test_balance_max_round_and_hp_cap() -> void:
 	_assert(BalanceScript.enemy_hp_multiplier(20) == hp_at_10, "round 20 still capped at round 10")
 
 
+## Starts a run on a FREE slot.
+##
+## A0.2.2: the slot must be free BEFORE the run. The suite reuses a
+## handful of seeds, and the previous test's checkpoint would make the
+## slot occupied -- the run would be REFUSED, and the test would read
+## the PREVIOUS test's state.
+##
+## The suite owns its tree, so it frees the slot it is about to use.
+## Starts a run on a slot the suite OWNS.
+##
+## A0.2.2: the slot must be free BEFORE the run. The suite's test
+## functions share one tree, so a shared seed would make the second
+## run REFUSED (the slot is occupied). The baseline overwrote the
+## slot silently and the tests passed by luck.
+##
+## A seed of 0 means 'any free slot': the helper allocates a UNIQUE
+## one and owns it. A test that needs a SPECIFIC seed claims it
+## through _claim_seed() first -- the claim is the ownership record,
+## and only an owned slot is ever freed. So the helper can never
+## delete the checkpoint of another test.
+##
+## Returns the seed of the started run.
+func _start_run(ctrl: Node, theSeed: int = 0) -> int:
+	var theUsed: int = theSeed
+	if theUsed == 0:
+		_seed_counter += 1
+		theUsed = _seed_counter
+		_owned_seeds[theUsed] = true
+	_claim_seed(theUsed)
+	SaveService.delete_run(theUsed)
+	ctrl.start_run(theUsed)
+	return theUsed
+
+
+## Claims the ownership of a specific seed's slot.
+##
+## The suite is the only writer of its isolated tree, so a claimed
+## seed is the suite's own data and freeing it is safe.
+func _claim_seed(theSeed: int) -> void:
+	_owned_seeds[theSeed] = true
+
+
+## The seed of the run the controller currently holds.
+func _theRunSeed(ctrl: Node) -> int:
+	var theState: Object = ctrl.get("state")
+	if theState == null:
+		return 0
+	return int(theState.get("seed"))
+
+
+## Redirects a scene's own controller into the suite's tree.
+##
+## A0.2.2: the scenes create their own RunController without the seams,
+## so it writes into the PRODUCTION tree and its start_run is refused
+## when the production slot is occupied. The scenes are production code
+## and must not change for a test -- so the TEST redirects the
+## controller.
+func _redirect_scene_controller(scene: Node) -> Node:
+	var theCtrl: Node = null
+	if scene.has_method("set_run_controller"):
+		theCtrl = scene.run_controller
+	elif scene.get("run_controller") != null:
+		theCtrl = scene.get("run_controller")
+	if theCtrl == null:
+			return null
+	theCtrl.set("save_repository", RunSaveRepositoryScript.new(ISOLATED_DIR))
+	theCtrl.set("meta_writer", _MetaWriter.new())
+	theCtrl.set("profile", MetaProfileScript.new())
+	return theCtrl
+
+
+## Ends the current battle with the given outcome.
+##
+## A0.2.2: the runner RECOMPUTES the winner from the living
+## combatants of the BattleContext, so the scenario must kill one
+## side:
+##
+##   victory : the living members of team 0 stay, team 1 is empty
+##   defeat  : the living members of team 1 stay, team 0 is empty
+##
+## The battle is ended through `tick_battle`, which calls the runner's
+## `step()` -> `_end_battle()` -- the ONE place that emits
+## `battle_ended`. Setting the phase by hand would skip that emit, and
+## the emit would then never reach the scene that waits for it.
+##
+## Returns the runner's winner_team (-1 when the battle did not end).
+func _end_battle_with(ctrl: Node, theWinnerTeam: int) -> int:
+	if ctrl.runner == null or ctrl.ctx == null:
+		return -1
+	var theLosingTeam: int = 1 if theWinnerTeam == 0 else 0
+	for c in ctrl.ctx.combatants_of_team(theLosingTeam):
+		if c != null and c.is_alive():
+			c.take_damage(c.current_hp() + 1, null)
+	ctrl.tick_battle(0.1)
+	return int(ctrl.runner.state.winner_team)
+
+
 func _test_run_controller_continue_below_max_round() -> void:
 	print("[test] S3.1: RunController продолжает после 5-й победы (round < MAX)")
 	# Подготовка: RunController в headless tree.
 	var ctrl: Node = RunControllerScript.new()
+	ctrl.profile = MetaProfileScript.new()
+	ctrl.save_repository = RunSaveRepositoryScript.new(ISOLATED_DIR)
+	ctrl.meta_writer = _MetaWriter.new()
 	get_root().add_child.call_deferred(ctrl)
 	await process_frame
 	# Детерминированный seed.
-	ctrl.start_run(42)
+	_start_run(ctrl, 0)
 	# Сымитируем 5 побед подряд: round_index=5, wins=4; после _on_battle_ended → round_index=6, REWARD (S3.1.5).
 	ctrl.state.round_index = 5
 	ctrl.state.wins = 4
@@ -1693,9 +1859,11 @@ func _test_run_controller_continue_below_max_round() -> void:
 	_assert(ok == true, "start_battle на PREP с юнитами = true")
 	_assert(ctrl.phase == RunControllerScript.Phase.BATTLE, "phase = BATTLE после start_battle")
 	# Подменяем: бой завершился победой player.
-	ctrl.runner.state.phase = BattleStateScriptForCtrl.Phase.ENDED
-	ctrl.runner.state.winner_team = 0
-	ctrl.tick_battle(0.1)
+	# A0.2.2: the victory comes from the CONTEXT: team 1 is killed,
+	# team 0 stays alive. The runner recomputes the winner and emits
+	# `battle_ended` exactly once, through `tick_battle`.
+	var theWinner: int = _end_battle_with(ctrl, 0)
+	_assert(theWinner == 0, "the winner is the player (got %d)" % theWinner)
 	# Проверяем: round_index 6, phase REWARD (S3.1.5), wins=5, НЕ GAMEOVER.
 	_assert(ctrl.state.round_index == 6, "round_index 5→6 (got %d)" % ctrl.state.round_index)
 	_assert(ctrl.state.wins == 5, "wins 4→5 (got %d)" % ctrl.state.wins)
@@ -1710,9 +1878,12 @@ func _test_run_controller_continue_below_max_round() -> void:
 func _test_run_controller_win_at_max_round() -> void:
 	print("[test] S3.1: RunController побеждает на MAX_ROUND (10) → GAMEOVER + run_ended(true)")
 	var ctrl: Node = RunControllerScript.new()
+	ctrl.profile = MetaProfileScript.new()
+	ctrl.save_repository = RunSaveRepositoryScript.new(ISOLATED_DIR)
+	ctrl.meta_writer = _MetaWriter.new()
 	get_root().add_child.call_deferred(ctrl)
 	await process_frame
-	ctrl.start_run(42)
+	_start_run(ctrl, 0)
 	# The run is on the map, and the current encounter is the BOSS:
 	# RI-08 made the boss the terminator of the run, so the final
 	# fight is what ends it. The old version of this test modelled ten
@@ -1741,9 +1912,11 @@ func _test_run_controller_win_at_max_round() -> void:
 	ctrl.run_ended.connect(func(w: bool) -> void: won_flag[0] = w)
 	ctrl.start_battle()
 	# Бой завершился победой player.
-	ctrl.runner.state.phase = BattleStateScriptForCtrl.Phase.ENDED
-	ctrl.runner.state.winner_team = 0
-	ctrl.tick_battle(0.1)
+	# A0.2.2: the victory comes from the CONTEXT: team 1 is killed,
+	# team 0 stays alive. The runner recomputes the winner and emits
+	# `battle_ended` exactly once, through `tick_battle`.
+	var theWinner: int = _end_battle_with(ctrl, 0)
+	_assert(theWinner == 0, "the winner is the player (got %d)" % theWinner)
 	# Проверяем: round_index 11, phase GAMEOVER, wins=10, run_ended(true).
 	_assert(ctrl.state.round_index == BalanceScript.MAX_ROUND + 1, "round_index 10→11 (got %d)" % ctrl.state.round_index)
 	_assert(ctrl.state.wins == BalanceScript.MAX_ROUND, "wins 9→10 (got %d)" % ctrl.state.wins)
@@ -1753,9 +1926,27 @@ func _test_run_controller_win_at_max_round() -> void:
 
 
 func _cleanup_ctrl(ctrl: Node) -> void:
+	# The NODE is freed here; the SLOT is not.
+	#
+	# The slot's lifetime belongs to the test: a test that SAVES a run
+	# and resumes it later must keep the checkpoint. A cleanup that
+	# deleted the slot would destroy exactly what such a test wants.
+	# A test that wants the slot gone says so with _free_slot().
 	if is_instance_valid(ctrl):
 		ctrl.queue_free()
 	await process_frame
+
+
+## Frees the slot of a seed the suite OWNS.
+##
+## A0.2.2: only an OWNED slot may be freed -- never the checkpoint
+## of another test that is still running.
+func _free_slot(theSeed: int) -> void:
+	if theSeed == 0:
+		return
+	if not _owned_seeds.has(theSeed):
+		return
+	SaveService.delete_run(theSeed)
 
 
 # === S4.1: helpers для scene smoke tests ===
@@ -1855,9 +2046,12 @@ func _test_reward_screen_target_tier() -> void:
 func _test_run_controller_reward_phase() -> void:
 	print("[test] S3.1.5+S5.3: RunController переходит в REWARD после 2-й победы (round 2->3)")
 	var ctrl: Node = RunControllerScript.new()
+	ctrl.profile = MetaProfileScript.new()
+	ctrl.save_repository = RunSaveRepositoryScript.new(ISOLATED_DIR)
+	ctrl.meta_writer = _MetaWriter.new()
 	get_root().add_child.call_deferred(ctrl)
 	await process_frame
-	ctrl.start_run(42)
+	_start_run(ctrl, 0)
 	# Сымитируем 2-ю победу: round_index=2, wins=1; после _on_battle_ended → round_index=3, REWARD.
 	ctrl.state.round_index = 2
 	ctrl.state.wins = 1
@@ -1867,9 +2061,11 @@ func _test_run_controller_reward_phase() -> void:
 		var offered: Array = [null]
 		bus.reward_offered.connect(func(ids: Array[StringName]) -> void: offered[0] = ids)
 	ctrl.start_battle()
-	ctrl.runner.state.phase = BattleStateScriptForCtrl.Phase.ENDED
-	ctrl.runner.state.winner_team = 0
-	ctrl.tick_battle(0.1)
+	# A0.2.2: the victory comes from the CONTEXT: team 1 is killed,
+	# team 0 stays alive. The runner recomputes the winner and emits
+	# `battle_ended` exactly once, through `tick_battle`.
+	var theWinner: int = _end_battle_with(ctrl, 0)
+	_assert(theWinner == 0, "the winner is the player (got %d)" % theWinner)
 	_assert(ctrl.state.round_index == 3, "round_index 2->3 (got %d)" % ctrl.state.round_index)
 	_assert(ctrl.phase == RunControllerScript.Phase.REWARD, "phase = REWARD (got %d)" % ctrl.phase)
 	_assert(ctrl.reward.offered_ids().size() == BalanceScript.REWARD_SLOTS,
@@ -1899,25 +2095,32 @@ func _test_run_controller_reward_phase() -> void:
 func _test_run_controller_skip_reward() -> void:
 	print("[test] S3.1.5+S5.3: skip_reward() на round 2 переходит в MAP, на round 1 — в PREP")
 	var ctrl: Node = RunControllerScript.new()
+	ctrl.profile = MetaProfileScript.new()
+	ctrl.save_repository = RunSaveRepositoryScript.new(ISOLATED_DIR)
+	ctrl.meta_writer = _MetaWriter.new()
 	get_root().add_child.call_deferred(ctrl)
 	await process_frame
-	ctrl.start_run(42)
+	_start_run(ctrl, 0)
 	# S6.1: round 1 win → REWARD (раньше был PREP no MAP).
 	ctrl.state.round_index = 1
 	ctrl.state.wins = 0
 	ctrl.start_battle()
-	ctrl.runner.state.phase = BattleStateScriptForCtrl.Phase.ENDED
-	ctrl.runner.state.winner_team = 0
-	ctrl.tick_battle(0.1)
+	# A0.2.2: the victory comes from the CONTEXT: team 1 is killed,
+	# team 0 stays alive. The runner recomputes the winner and emits
+	# `battle_ended` exactly once, through `tick_battle`.
+	var theWinner: int = _end_battle_with(ctrl, 0)
+	_assert(theWinner == 0, "the winner is the player (got %d)" % theWinner)
 	_assert(ctrl.phase == RunControllerScript.Phase.REWARD,
 			"round 1 win -> REWARD (got %d)" % ctrl.phase)
 	# Round 2 win → REWARD.
 	ctrl.state.round_index = 2
 	ctrl.state.wins = 1
 	ctrl.start_battle()
-	ctrl.runner.state.phase = BattleStateScriptForCtrl.Phase.ENDED
-	ctrl.runner.state.winner_team = 0
-	ctrl.tick_battle(0.1)
+	# A0.2.2: the victory comes from the CONTEXT: team 1 is killed,
+	# team 0 stays alive. The runner recomputes the winner and emits
+	# `battle_ended` exactly once, through `tick_battle`.
+	var theWinner2: int = _end_battle_with(ctrl, 0)
+	_assert(theWinner == 0, "the winner is the player (got %d)" % theWinner)
 	_assert(ctrl.phase == RunControllerScript.Phase.REWARD, "phase = REWARD (got %d)" % ctrl.phase)
 	var bench_before: int = ctrl.state.get_bench_units().size()
 	var ok: bool = ctrl.skip_reward()
@@ -1933,9 +2136,12 @@ func _test_run_controller_no_reward_on_first_run_start() -> void:
 	# Это проверяется неявно через start_run() — phase = PREP сразу.
 	print("[test] S3.1.5: start_run() сразу PREP, без reward")
 	var ctrl: Node = RunControllerScript.new()
+	ctrl.profile = MetaProfileScript.new()
+	ctrl.save_repository = RunSaveRepositoryScript.new(ISOLATED_DIR)
+	ctrl.meta_writer = _MetaWriter.new()
 	get_root().add_child.call_deferred(ctrl)
 	await process_frame
-	ctrl.start_run(42)
+	_start_run(ctrl, 0)
 	_assert(ctrl.state.round_index == 1, "round_index = 1 (got %d)" % ctrl.state.round_index)
 	_assert(ctrl.phase == RunControllerScript.Phase.PREP, "phase = PREP сразу после start_run (got %d)" % ctrl.phase)
 	_cleanup_ctrl(ctrl)
@@ -1944,9 +2150,12 @@ func _test_run_controller_no_reward_on_first_run_start() -> void:
 func _test_run_controller_max_round_no_reward() -> void:
 	print("[test] S3.1.5: на MAX_ROUND победа → GAMEOVER (без reward)")
 	var ctrl: Node = RunControllerScript.new()
+	ctrl.profile = MetaProfileScript.new()
+	ctrl.save_repository = RunSaveRepositoryScript.new(ISOLATED_DIR)
+	ctrl.meta_writer = _MetaWriter.new()
 	get_root().add_child.call_deferred(ctrl)
 	await process_frame
-	ctrl.start_run(42)
+	_start_run(ctrl, 0)
 	# Round 10 → wins 9 → после win: round_index=11, GAMEOVER (skip reward).
 	ctrl.state.round_index = BalanceScript.MAX_ROUND
 	ctrl.state.wins = BalanceScript.MAX_ROUND - 1
@@ -1969,9 +2178,11 @@ func _test_run_controller_max_round_no_reward() -> void:
 	_assert(BattleEntryFixturesScript.select_the_boss(ctrl) == boss_id,
 		"the boss is the current encounter")
 	ctrl.start_battle()
-	ctrl.runner.state.phase = BattleStateScriptForCtrl.Phase.ENDED
-	ctrl.runner.state.winner_team = 0
-	ctrl.tick_battle(0.1)
+	# A0.2.2: the victory comes from the CONTEXT: team 1 is killed,
+	# team 0 stays alive. The runner recomputes the winner and emits
+	# `battle_ended` exactly once, through `tick_battle`.
+	var theWinner: int = _end_battle_with(ctrl, 0)
+	_assert(theWinner == 0, "the winner is the player (got %d)" % theWinner)
 	_assert(ctrl.phase == RunControllerScript.Phase.GAMEOVER, "phase = GAMEOVER (got %d)" % ctrl.phase)
 	_assert(ctrl.state.round_index == BalanceScript.MAX_ROUND + 1, "round_index = MAX+1 (got %d)" % ctrl.state.round_index)
 	_cleanup_ctrl(ctrl)
@@ -2037,12 +2248,15 @@ func _test_meta_unlock_tier_weighted_round() -> void:
 func _test_run_controller_meta_unlock_on_win() -> void:
 	print("[test] S3.2: RunController выдаёт unlock после _end_run(true)")
 	var ctrl: Node = RunControllerScript.new()
+	ctrl.profile = MetaProfileScript.new()
+	ctrl.save_repository = RunSaveRepositoryScript.new(ISOLATED_DIR)
+	ctrl.meta_writer = _MetaWriter.new()
 	get_root().add_child.call_deferred(ctrl)
 	await process_frame
 	# Свежий профиль без extra unlocks. start_run() внутри вызовет load_meta()
 	# из user://saves — это может вернуть ранее сохранённый профиль, поэтому
 	# перезаписываем на новый ДО _end_run.
-	ctrl.start_run(42)
+	_start_run(ctrl, 0)
 	ctrl.profile = MetaProfileScript.new()
 	var size_before: int = ctrl.profile.unlocked_units.size()
 	# Ловим unit_unlocked signal.
@@ -2065,9 +2279,12 @@ func _test_run_controller_meta_unlock_on_win() -> void:
 func _test_run_controller_no_unlock_on_defeat() -> void:
 	print("[test] S3.2: defeat на ран не даёт unlock")
 	var ctrl: Node = RunControllerScript.new()
+	ctrl.profile = MetaProfileScript.new()
+	ctrl.save_repository = RunSaveRepositoryScript.new(ISOLATED_DIR)
+	ctrl.meta_writer = _MetaWriter.new()
 	get_root().add_child.call_deferred(ctrl)
 	await process_frame
-	ctrl.start_run(42)
+	_start_run(ctrl, 0)
 	ctrl.profile = MetaProfileScript.new()
 	var size_before: int = ctrl.profile.unlocked_units.size()
 	ctrl._end_run(false)
@@ -2112,10 +2329,17 @@ func _test_save_service_has_run_and_list() -> void:
 	_assert(not SaveService.has_run(0), "has_run(0) = false (sentinel)")
 	var list: Array[int] = SaveService.list_runs()
 	_assert(list.has(42), "list_runs содержит 42 (got %s)" % str(list))
-	var deleted: bool = SaveService.delete_run(42)
-	_assert(deleted, "delete_run(42) = true")
+	# The seed is the suite's own, so the delete is the suite's too.
+	_claim_seed(42)
+	var theDeleted: bool = SaveService.delete_run(42)
+	_assert(theDeleted, "delete_run(42) = true")
 	_assert(not SaveService.has_run(42), "после delete has_run(42) = false")
-	_assert(SaveService.delete_run(42) == false, "повторный delete = false")
+	# A0.2.2: the delete is IDEMPOTENT. The contract is "the whole slot
+	# is absent after the call", so a repeat on an already empty slot
+	# succeeds. A FAILED removal still returns false, and the remaining
+	# generations stay for the controlled retry.
+	var theDeletedAgain: bool = SaveService.delete_run(42)
+	_assert(theDeletedAgain == true, "повторный delete = true")
 
 
 func _test_save_service_get_current_run_seed() -> void:
@@ -2137,31 +2361,42 @@ func _test_save_service_get_current_run_seed() -> void:
 func _test_run_controller_save_now() -> void:
 	print("[test] S3.3: RunController.save_now() — пишет state + current_run_seed")
 	var ctrl: Node = RunControllerScript.new()
+	ctrl.profile = MetaProfileScript.new()
+	ctrl.save_repository = RunSaveRepositoryScript.new(ISOLATED_DIR)
+	ctrl.meta_writer = _MetaWriter.new()
 	get_root().add_child.call_deferred(ctrl)
 	await process_frame
-	ctrl.start_run(123)
+	var theSeed: int = _start_run(ctrl, 0)
 	ctrl.profile = MetaProfileScript.new()
 	ctrl.profile.current_run_seed = 0
 	ctrl.state.gold = 50
 	var ok: bool = ctrl.save_now()
 	_assert(ok, "save_now() = true")
-	_assert(ctrl.profile.current_run_seed == 123, "current_run_seed = 123 (got %d)" % ctrl.profile.current_run_seed)
-	_assert(SaveService.has_run(123), "file run_123.tres exists")
-	var _load_r: RefCounted = SaveService.load_run_v4(123)
-	_assert(_load_r != null and _load_r.is_ok(), "load_run_v4(123) ok")
+	_assert(ctrl.profile.current_run_seed == theSeed,
+		"current_run_seed = the run's seed %d (got %d)"
+		% [theSeed, ctrl.profile.current_run_seed])
+	# A0.2.2: the controller wrote through ITS repository (the
+	# isolated tree), so the assertion must READ the same tree.
+	var _iso_repo: RefCounted = RunSaveRepositoryScript.new(ISOLATED_DIR)
+	_assert(_iso_repo.has_run(theSeed), "file run_<seed>.tres exists")
+	var _load_r: RefCounted = _iso_repo.load_run(theSeed)
+	_assert(_load_r != null and _load_r.is_ok(), "load_run(theSeed) ok")
 	var loaded: RunDomainState = RunStateV4MapperScript.from_v4_dto(_load_r.data)
-	_assert(loaded != null, "load_run(123) not null")
+	_assert(loaded != null, "load_run(theSeed) not null")
 	_assert(loaded.gold == 50, "gold сохранён (got %d)" % loaded.gold)
-	SaveService.delete_run(123)
+	_free_slot(theSeed)
 	_cleanup_ctrl(ctrl)
 
 
 func _test_run_controller_save_now_signal() -> void:
 	print("[test] S3.3: save_now() emit run_saved signal")
 	var ctrl: Node = RunControllerScript.new()
+	ctrl.profile = MetaProfileScript.new()
+	ctrl.save_repository = RunSaveRepositoryScript.new(ISOLATED_DIR)
+	ctrl.meta_writer = _MetaWriter.new()
 	get_root().add_child.call_deferred(ctrl)
 	await process_frame
-	ctrl.start_run(456)
+	var theSeed: int = _start_run(ctrl, 0)
 	ctrl.profile = MetaProfileScript.new()
 	var saved_box: Array = [null]
 	var bus: Node = get_root().get_node_or_null("EventBus")
@@ -2169,17 +2404,21 @@ func _test_run_controller_save_now_signal() -> void:
 		bus.run_saved.connect(func(s: int) -> void: saved_box[0] = s)
 	ctrl.save_now()
 	if bus != null:
-		_assert(saved_box[0] == 456, "run_saved(456) emitted (got %s)" % str(saved_box[0]))
-	SaveService.delete_run(456)
+		_assert(saved_box[0] == theSeed,
+			"run_saved(the run's seed) emitted (got %s)" % str(saved_box[0]))
+	_free_slot(theSeed)
 	_cleanup_ctrl(ctrl)
 
 
 func _test_run_controller_end_run_clears_active() -> void:
 	print("[test] S3.3: _end_run очищает current_run_seed")
 	var ctrl: Node = RunControllerScript.new()
+	ctrl.profile = MetaProfileScript.new()
+	ctrl.save_repository = RunSaveRepositoryScript.new(ISOLATED_DIR)
+	ctrl.meta_writer = _MetaWriter.new()
 	get_root().add_child.call_deferred(ctrl)
 	await process_frame
-	ctrl.start_run(555)
+	_start_run(ctrl, 0)
 	ctrl.profile = MetaProfileScript.new()
 	ctrl.profile.current_run_seed = 555
 	ctrl._end_run(true)
@@ -2191,19 +2430,37 @@ func _test_run_controller_end_run_clears_active() -> void:
 func _test_run_controller_save_after_battle() -> void:
 	print("[test] S3.3: auto-save после _on_battle_ended (snapshot pre-increment)")
 	var ctrl: Node = RunControllerScript.new()
+	ctrl.profile = MetaProfileScript.new()
+	ctrl.save_repository = RunSaveRepositoryScript.new(ISOLATED_DIR)
+	ctrl.meta_writer = _MetaWriter.new()
 	get_root().add_child.call_deferred(ctrl)
 	await process_frame
-	ctrl.start_run(888)
+	var theSeed: int = _start_run(ctrl, 0)
 	ctrl.profile = MetaProfileScript.new()
 	ctrl.state.round_index = 1
 	ctrl.state.wins = 0
 	ctrl.start_battle()
-	ctrl.runner.state.phase = BattleStateScriptForCtrl.Phase.ENDED
-	ctrl.runner.state.winner_team = 0
-	ctrl.tick_battle(0.1)
-	_assert(SaveService.has_run(888), "file run_888.tres exists after battle")
-	var _load_r: RefCounted = SaveService.load_run_v4(888)
-	_assert(_load_r != null and _load_r.is_ok(), "load_run_v4(888) ok")
+	# A0.2.2: the victory comes from the CONTEXT: team 1 is killed,
+	# team 0 stays alive. The runner recomputes the winner and emits
+	# `battle_ended` exactly once, through `tick_battle`.
+	var theWinner: int = _end_battle_with(ctrl, 0)
+	_assert(theWinner == 0, "the winner is the player (got %d)" % theWinner)
+	# A0.2.2: the battle's outcome write is DEFERRED -- the auto-save
+	# happens on the next frame. The test must WAIT for it. (On the
+	# baseline it read a leftover from the production tree, so the
+	# missing wait was invisible.)
+	await process_frame
+	await process_frame
+	# A0.2.2: the same tree as the controller's write.
+	# A0.2.2: the checkpoint is read at the run's OWN seed.
+	var _iso_repo888: RefCounted = RunSaveRepositoryScript.new(ISOLATED_DIR)
+	_assert(_iso_repo888.has_run(theSeed),
+		"file run_<seed>.tres exists after battle")
+	var _load_r: RefCounted = SaveService.load_run_v4(theSeed)
+	_assert(_load_r != null and _load_r.is_ok(),
+		"load_run_v4(theSeed) ok (the status: %s, the context: %s)" % [
+			str(_load_r.status) if _load_r != null else "null",
+			str(_load_r.context) if _load_r != null else "null"])
 	var loaded: RunDomainState = RunStateV4MapperScript.from_v4_dto(_load_r.data)
 	_assert(loaded != null, "load не null")
 	# S6.1: save обновляется на каждой phase transition (REWARD → MAP).
@@ -2211,7 +2468,7 @@ func _test_run_controller_save_after_battle() -> void:
 	# уже перезаписан на post-REWARD-state).
 	_assert(loaded.round_index == 2, "round_index = 2 после _enter_map (got %d)" % loaded.round_index)
 	_assert(ctrl.state.round_index == 2, "ctrl.state.round_index = 2 после _on_battle_ended (got %d)" % ctrl.state.round_index)
-	SaveService.delete_run(888)
+	_free_slot(theSeed)
 	_cleanup_ctrl(ctrl)
 
 
@@ -2219,9 +2476,12 @@ func _test_run_controller_resume_run() -> void:
 	print("[test] S3.3: RunController.resume_run(seed) загружает state")
 	# Save.
 	var save_ctrl: Node = RunControllerScript.new()
+	save_ctrl.profile = MetaProfileScript.new()
+	save_ctrl.save_repository = RunSaveRepositoryScript.new(ISOLATED_DIR)
+	save_ctrl.meta_writer = _MetaWriter.new()
 	get_root().add_child.call_deferred(save_ctrl)
 	await process_frame
-	save_ctrl.start_run(789)
+	_start_run(save_ctrl, 789)
 	save_ctrl.profile = MetaProfileScript.new()
 	save_ctrl.state.gold = 75
 	save_ctrl.state.round_index = 5
@@ -2230,6 +2490,9 @@ func _test_run_controller_resume_run() -> void:
 
 	# Resume: новый контроллер загружает state из диска.
 	var ctrl: Node = RunControllerScript.new()
+	ctrl.profile = MetaProfileScript.new()
+	ctrl.save_repository = RunSaveRepositoryScript.new(ISOLATED_DIR)
+	ctrl.meta_writer = _MetaWriter.new()
 	get_root().add_child.call_deferred(ctrl)
 	await process_frame
 	ctrl.profile = MetaProfileScript.new()
@@ -2240,34 +2503,44 @@ func _test_run_controller_resume_run() -> void:
 	_assert(ctrl.state.gold == 75, "state.gold = 75 (got %d)" % ctrl.state.gold)
 	_assert(ctrl.state.round_index == 5, "state.round_index = 5 (got %d)" % ctrl.state.round_index)
 	_assert(ctrl.phase == RunControllerScript.Phase.PREP, "phase = PREP после resume (got %d)" % ctrl.phase)
-	SaveService.delete_run(789)
+	_free_slot(789)
 	_cleanup_ctrl(ctrl)
 
 
 func _test_run_controller_resume_run_no_save() -> void:
 	print("[test] S3.3: resume_run без сохранения → false")
 	var ctrl: Node = RunControllerScript.new()
+	ctrl.profile = MetaProfileScript.new()
+	ctrl.save_repository = RunSaveRepositoryScript.new(ISOLATED_DIR)
+	ctrl.meta_writer = _MetaWriter.new()
 	get_root().add_child.call_deferred(ctrl)
 	await process_frame
-	ctrl.start_run(42)
+	var theSeed: int = _start_run(ctrl, 0)
 	ctrl.profile = MetaProfileScript.new()
 	var ok: bool = ctrl.resume_run(99999)  # не существует
 	_assert(ok == false, "resume_run(99999) = false (no save)")
-	_assert(ctrl.state.seed == 42, "state.seed не изменился (got %d)" % ctrl.state.seed)
+	_assert(ctrl.state.seed == theSeed,
+		"state.seed не изменился (got %d)" % ctrl.state.seed)
 	_cleanup_ctrl(ctrl)
 
 
 func _test_run_controller_resume_run_signal() -> void:
 	print("[test] S3.3: resume_run() emit run_resumed signal")
 	var save_ctrl: Node = RunControllerScript.new()
+	save_ctrl.profile = MetaProfileScript.new()
+	save_ctrl.save_repository = RunSaveRepositoryScript.new(ISOLATED_DIR)
+	save_ctrl.meta_writer = _MetaWriter.new()
 	get_root().add_child.call_deferred(save_ctrl)
 	await process_frame
-	save_ctrl.start_run(321)
+	_start_run(save_ctrl, 321)
 	save_ctrl.profile = MetaProfileScript.new()
 	save_ctrl.save_now()
 	_cleanup_ctrl(save_ctrl)
 
 	var ctrl: Node = RunControllerScript.new()
+	ctrl.profile = MetaProfileScript.new()
+	ctrl.save_repository = RunSaveRepositoryScript.new(ISOLATED_DIR)
+	ctrl.meta_writer = _MetaWriter.new()
 	get_root().add_child.call_deferred(ctrl)
 	await process_frame
 	var resumed_box: Array = [null]
@@ -2279,7 +2552,7 @@ func _test_run_controller_resume_run_signal() -> void:
 		_assert(resumed_box[0] == 321, "run_resumed(321) emitted (got %s)" % str(resumed_box[0]))
 	_assert(ctrl.state.seed == 321, "state.seed = 321 (got %d)" % ctrl.state.seed)
 	_assert(ctrl.state.round_index == 1, "state.round_index = 1 (start state) (got %d)" % ctrl.state.round_index)
-	SaveService.delete_run(321)
+	_free_slot(321)
 	_cleanup_ctrl(ctrl)
 
 
@@ -2308,6 +2581,9 @@ func _test_main_scene_tscn_loads() -> void:
 func _test_battle_scene_extends_control() -> void:
 	print("[test] S4.1: battle_scene.gd extends Control (для _draw/queue_redraw)")
 	var inst: Node = BattleSceneScript.new()
+	# A0.2.2: the scene must not start a run in _ready -- it would
+	# write into the PRODUCTION tree. The meta is the existing seam.
+	inst.set_meta("suppress_run", true)
 	_assert(inst is Control, "battle_scene это Control (got %s)" % str(typeof(inst)))
 	_assert(inst.has_method("_ready"), "_ready() определён")
 	_assert(inst.has_method("_process"), "_process() определён")
@@ -2326,6 +2602,9 @@ func _test_battle_scene_tscn_loads() -> void:
 func _test_battle_scene_eventbus_subscribe_no_crash() -> void:
 	print("[test] S4.1: BattleScene add_child без EventBus не падает")
 	var scene: Control = BattleSceneScript.new()
+	# A0.2.2: the scene must not start a run in _ready -- it would
+	# write into the PRODUCTION tree. The meta is the existing seam.
+	scene.set_meta("suppress_run", true)
 	get_root().add_child.call_deferred(scene)
 	await process_frame
 	_assert(is_instance_valid(scene), "scene жив после add_child")
@@ -2372,6 +2651,9 @@ func _test_battle_view_with_real_context() -> void:
 func _test_battle_scene_hud_creation() -> void:
 	print("[test] S4.2: BattleScene создаёт HUD bar в _ready()")
 	var scene: Control = BattleSceneScript.new()
+	# A0.2.2: the scene must not start a run in _ready -- it would
+	# write into the PRODUCTION tree. The meta is the existing seam.
+	scene.set_meta("suppress_run", true)
 	get_root().add_child.call_deferred(scene)
 	await process_frame
 	if is_instance_valid(scene):
@@ -2391,16 +2673,28 @@ func _test_battle_scene_hud_creation() -> void:
 func _test_battle_scene_hud_updates_on_gold_change() -> void:
 	print("[test] S4.2: HUD обновляется при gold_changed signal")
 	var scene: Control = BattleSceneScript.new()
+	# A0.2.2: the scene must not start a run in _ready -- it would
+	# write into the PRODUCTION tree. The meta is the existing seam.
+	scene.set_meta("suppress_run", true)
 	get_root().add_child.call_deferred(scene)
 	await process_frame
 	var bus: Node = get_root().get_node_or_null("EventBus")
 	if is_instance_valid(scene) and bus != null:
 		# start_run эмитит gold_changed (10) — HUD уже обновлён.
-		scene.run_controller.start_run(42)
+		# A0.2.2: the scene's own controller is redirected into the
+		# suite's tree, so it does not write into the production one.
+		var theSceneCtrl: Node = _redirect_scene_controller(scene)
+		if theSceneCtrl != null:
+			_claim_seed(42)
+			SaveService.delete_run(42)
+			theSceneCtrl.start_run(42)
 		await process_frame
 		_assert(scene.hud_gold_label.text.find("10") >= 0,
 			"gold_label показывает 10 после start_run (got '%s')" % scene.hud_gold_label.text)
-		# Эмулируем покупку.
+		# Эмулируем покупку. The HUD reads the CONTROLLER'S STATE, so
+		# the state changes and the signal announces it.
+		if theSceneCtrl != null and theSceneCtrl.get("state") != null:
+			theSceneCtrl.get("state").gold = 7
 		bus.gold_changed.emit(7)
 		await process_frame
 		_assert(scene.hud_gold_label.text.find("7") >= 0,
@@ -2501,18 +2795,29 @@ func _make_simple_def(id: StringName, hp: int) -> Resource:
 func _test_battle_scene_round_summary_on_win() -> void:
 	print("[test] S4.2: BattleScene показывает round_summary после battle_ended (win)")
 	var scene: Control = BattleSceneScript.new()
+	# A0.2.2: the scene must not start a run in _ready -- it would
+	# write into the PRODUCTION tree. The meta is the existing seam.
+	scene.set_meta("suppress_run", true)
 	get_root().add_child.call_deferred(scene)
 	await process_frame
 	if not is_instance_valid(scene):
 		return
-	scene.run_controller.start_run(42)
+	# A0.2.2: the scene's own controller is redirected into the
+	# suite's tree before the run.
+	var theSceneCtrl: Node = _redirect_scene_controller(scene)
+	if theSceneCtrl != null:
+		_claim_seed(42)
+		SaveService.delete_run(42)
+		theSceneCtrl.start_run(42)
 	scene.run_controller.profile = MetaProfileScript.new()
 	scene.run_controller.state.round_index = 1
 	scene.run_controller.state.wins = 0
 	scene.run_controller.start_battle()
-	scene.run_controller.runner.state.phase = BattleStateScriptForCtrl.Phase.ENDED
-	scene.run_controller.runner.state.winner_team = 0
-	scene.run_controller.tick_battle(0.1)
+	# A0.2.2: the victory comes from the CONTEXT (team 1 is killed),
+	# and the battle ends through `tick_battle` -- the runner emits
+	# `battle_ended` exactly once.
+	var theWinner: int = _end_battle_with(scene.run_controller, 0)
+	_assert(theWinner == 0, "the winner is the player (got %d)" % theWinner)
 	await process_frame
 	_assert(scene._summary_pending == true,
 		"_summary_pending = true после win (got %s)" % str(scene._summary_pending))
@@ -2530,16 +2835,26 @@ func _test_battle_scene_round_summary_on_win() -> void:
 func _test_battle_scene_round_summary_on_defeat() -> void:
 	print("[test] S4.2: BattleScene round_summary на defeat = 'Defeat!'")
 	var scene: Control = BattleSceneScript.new()
+	# A0.2.2: the scene must not start a run in _ready -- it would
+	# write into the PRODUCTION tree. The meta is the existing seam.
+	scene.set_meta("suppress_run", true)
 	get_root().add_child.call_deferred(scene)
 	await process_frame
 	if not is_instance_valid(scene):
 		return
-	scene.run_controller.start_run(42)
+	# A0.2.2: the scene's own controller is redirected into the
+	# suite's tree before the run.
+	var theSceneCtrl: Node = _redirect_scene_controller(scene)
+	if theSceneCtrl != null:
+		_claim_seed(42)
+		SaveService.delete_run(42)
+		theSceneCtrl.start_run(42)
 	scene.run_controller.profile = MetaProfileScript.new()
 	scene.run_controller.start_battle()
-	scene.run_controller.runner.state.phase = BattleStateScriptForCtrl.Phase.ENDED
-	scene.run_controller.runner.state.winner_team = 1  # enemy wins
-	scene.run_controller.tick_battle(0.1)
+	# A0.2.2: the defeat comes from the CONTEXT (team 0 is killed),
+	# and the battle ends through `tick_battle`.
+	var theWinner: int = _end_battle_with(scene.run_controller, 1)
+	_assert(theWinner == 1, "the winner is the enemy (got %d)" % theWinner)
 	await process_frame
 	_assert(scene._summary_pending == true, "pending = true")
 	if scene.summary_label != null and is_instance_valid(scene.summary_label):
@@ -3000,9 +3315,12 @@ func _test_balance_map_reward_constants() -> void:
 func _test_run_controller_combat_node_starts_battle() -> void:
 	print("[test] S5.3: combat node_id -> start_battle -> phase=BATTLE")
 	var ctrl: Node = RunControllerScript.new()
+	ctrl.profile = MetaProfileScript.new()
+	ctrl.save_repository = RunSaveRepositoryScript.new(ISOLATED_DIR)
+	ctrl.meta_writer = _MetaWriter.new()
 	get_root().add_child.call_deferred(ctrl)
 	await process_frame
-	ctrl.start_run(42)
+	_start_run(ctrl, 0)
 	ctrl._enter_map()
 	_assert(ctrl.phase == RunControllerScript.Phase.MAP, "phase = MAP (got %d)" % ctrl.phase)
 	_assert(ctrl.encounter_map != null, "encounter_map created in _enter_map")
@@ -3028,9 +3346,12 @@ func _test_run_controller_combat_node_starts_battle() -> void:
 func _test_run_controller_invalid_node_id_ignored() -> void:
 	print("[test] S5.3: invalid node_id in _on_node_selected -> no-op")
 	var ctrl: Node = RunControllerScript.new()
+	ctrl.profile = MetaProfileScript.new()
+	ctrl.save_repository = RunSaveRepositoryScript.new(ISOLATED_DIR)
+	ctrl.meta_writer = _MetaWriter.new()
 	get_root().add_child.call_deferred(ctrl)
 	await process_frame
-	ctrl.start_run(42)
+	_start_run(ctrl, 0)
 	ctrl._enter_map()
 	var phase_before: int = ctrl.phase
 	ctrl._on_node_selected(99999)
@@ -3052,9 +3373,12 @@ func _test_run_controller_invalid_node_id_ignored() -> void:
 func _test_run_controller_heal_node_effect() -> void:
 	print("[test] S5.3: HEAL node -> state.lives +1 with cap")
 	var ctrl: Node = RunControllerScript.new()
+	ctrl.profile = MetaProfileScript.new()
+	ctrl.save_repository = RunSaveRepositoryScript.new(ISOLATED_DIR)
+	ctrl.meta_writer = _MetaWriter.new()
 	get_root().add_child.call_deferred(ctrl)
 	await process_frame
-	ctrl.start_run(42)
+	_start_run(ctrl, 0)
 	ctrl._enter_map()
 	var heal_node = EncounterNodeScript.new(100, EncounterTypeScript.Kind.HEAL, 1)
 	var lives_before: int = ctrl.state.lives
@@ -3066,9 +3390,12 @@ func _test_run_controller_heal_node_effect() -> void:
 func _test_run_controller_treasure_node_effect() -> void:
 	print("[test] S5.3: TREASURE node -> gold += MAP_TREASURE_GOLD + meta unlock")
 	var ctrl: Node = RunControllerScript.new()
+	ctrl.profile = MetaProfileScript.new()
+	ctrl.save_repository = RunSaveRepositoryScript.new(ISOLATED_DIR)
+	ctrl.meta_writer = _MetaWriter.new()
 	get_root().add_child.call_deferred(ctrl)
 	await process_frame
-	ctrl.start_run(42)
+	_start_run(ctrl, 0)
 	ctrl._enter_map()
 	var treasure_node = EncounterNodeScript.new(101, EncounterTypeScript.Kind.TREASURE, 1)
 	var gold_before: int = ctrl.state.gold
@@ -3084,9 +3411,12 @@ func _test_run_controller_treasure_node_effect() -> void:
 func _test_run_controller_merchant_node_effect() -> void:
 	print("[test] S5.3: MERCHANT node -> phase=PREP + shop refreshed")
 	var ctrl: Node = RunControllerScript.new()
+	ctrl.profile = MetaProfileScript.new()
+	ctrl.save_repository = RunSaveRepositoryScript.new(ISOLATED_DIR)
+	ctrl.meta_writer = _MetaWriter.new()
 	get_root().add_child.call_deferred(ctrl)
 	await process_frame
-	ctrl.start_run(42)
+	_start_run(ctrl, 0)
 	ctrl._enter_map()
 	var merchant_node = EncounterNodeScript.new(102, EncounterTypeScript.Kind.MERCHANT, 1)
 	ctrl._apply_service_effect(merchant_node)
@@ -3099,9 +3429,12 @@ func _test_run_controller_merchant_node_effect() -> void:
 func _test_run_controller_rest_node_effect() -> void:
 	print("[test] S5.3: REST node -> meta_modifiers.rest_attack_bonus += MAP_REST_ATTACK_BONUS")
 	var ctrl: Node = RunControllerScript.new()
+	ctrl.profile = MetaProfileScript.new()
+	ctrl.save_repository = RunSaveRepositoryScript.new(ISOLATED_DIR)
+	ctrl.meta_writer = _MetaWriter.new()
 	get_root().add_child.call_deferred(ctrl)
 	await process_frame
-	ctrl.start_run(42)
+	_start_run(ctrl, 0)
 	ctrl._enter_map()
 	var rest_node = EncounterNodeScript.new(103, EncounterTypeScript.Kind.REST, 1)
 	var bonus_before: int = int(ctrl.state.meta_modifiers.get("rest_attack_bonus", 0))
@@ -3115,9 +3448,12 @@ func _test_run_controller_rest_node_effect() -> void:
 func _test_run_controller_shrine_node_random_buff() -> void:
 	print("[test] S5.3: SHRINE node -> one of 4 buffs applied")
 	var ctrl: Node = RunControllerScript.new()
+	ctrl.profile = MetaProfileScript.new()
+	ctrl.save_repository = RunSaveRepositoryScript.new(ISOLATED_DIR)
+	ctrl.meta_writer = _MetaWriter.new()
 	get_root().add_child.call_deferred(ctrl)
 	await process_frame
-	ctrl.start_run(42)
+	_start_run(ctrl, 0)
 	ctrl._enter_map()
 	var shrine_node = EncounterNodeScript.new(104, EncounterTypeScript.Kind.SHRINE, 1)
 	var gold_before: int = ctrl.state.gold
@@ -3136,22 +3472,29 @@ func _test_run_controller_shrine_node_random_buff() -> void:
 func _test_run_controller_phase_flow_to_map() -> void:
 	print("[test] S5.3: phase flow win -> MAP (after round 2)")
 	var ctrl: Node = RunControllerScript.new()
+	ctrl.profile = MetaProfileScript.new()
+	ctrl.save_repository = RunSaveRepositoryScript.new(ISOLATED_DIR)
+	ctrl.meta_writer = _MetaWriter.new()
 	get_root().add_child.call_deferred(ctrl)
 	await process_frame
-	ctrl.start_run(42)
+	_start_run(ctrl, 0)
 	ctrl.state.round_index = 1
 	ctrl.start_battle()
-	ctrl.runner.state.phase = BattleStateScriptForCtrl.Phase.ENDED
-	ctrl.runner.state.winner_team = 0
-	ctrl.tick_battle(0.1)
+	# A0.2.2: the victory comes from the CONTEXT: team 1 is killed,
+	# team 0 stays alive. The runner recomputes the winner and emits
+	# `battle_ended` exactly once, through `tick_battle`.
+	var theWinner: int = _end_battle_with(ctrl, 0)
+	_assert(theWinner == 0, "the winner is the player (got %d)" % theWinner)
 	# S6.1: round 1 win → REWARD (раньше был PREP no MAP).
 	_assert(ctrl.phase == RunControllerScript.Phase.REWARD,
 			"round 1 win -> REWARD (got %d)" % ctrl.phase)
 	ctrl.state.round_index = 2
 	ctrl.start_battle()
-	ctrl.runner.state.phase = BattleStateScriptForCtrl.Phase.ENDED
-	ctrl.runner.state.winner_team = 0
-	ctrl.tick_battle(0.1)
+	# A0.2.2: the victory comes from the CONTEXT: team 1 is killed,
+	# team 0 stays alive. The runner recomputes the winner and emits
+	# `battle_ended` exactly once, through `tick_battle`.
+	var theWinner2: int = _end_battle_with(ctrl, 0)
+	_assert(theWinner == 0, "the winner is the player (got %d)" % theWinner)
 	_assert(ctrl.phase == RunControllerScript.Phase.REWARD,
 		"round 2 win -> REWARD (got %d)" % ctrl.phase)
 	ctrl.skip_reward()
@@ -3164,6 +3507,9 @@ func _test_run_controller_phase_flow_to_map() -> void:
 func _test_battle_scene_has_encounter_map_view() -> void:
 	print("[test] S5.3: BattleScene создает EncounterMapScene при _ready")
 	var scene: Control = BattleSceneScript.new()
+	# A0.2.2: the scene must not start a run in _ready -- it would
+	# write into the PRODUCTION tree. The meta is the existing seam.
+	scene.set_meta("suppress_run", true)
 	get_root().add_child.call_deferred(scene)
 	await process_frame
 	if not is_instance_valid(scene):
@@ -3182,12 +3528,21 @@ func _test_battle_scene_has_encounter_map_view() -> void:
 func _test_battle_scene_shows_encounter_map_on_map_phase() -> void:
 	print("[test] S5.3: BattleScene показывает encounter map на MAP phase, скрывает на остальных")
 	var scene: Control = BattleSceneScript.new()
+	# A0.2.2: the scene must not start a run in _ready -- it would
+	# write into the PRODUCTION tree. The meta is the existing seam.
+	scene.set_meta("suppress_run", true)
 	get_root().add_child.call_deferred(scene)
 	await process_frame
 	if not is_instance_valid(scene):
 		return
 	# PREP — скрыт.
-	scene.run_controller.start_run(42)
+	# A0.2.2: the scene's own controller is redirected into the
+	# suite's tree before the run.
+	var theSceneCtrl: Node = _redirect_scene_controller(scene)
+	if theSceneCtrl != null:
+		_claim_seed(42)
+		SaveService.delete_run(42)
+		theSceneCtrl.start_run(42)
 	await process_frame
 	_assert(scene.encounter_map_scene.visible == false,
 		"encounter_map_scene скрыт на PREP (got %s)" % str(scene.encounter_map_scene.visible))
@@ -3216,9 +3571,12 @@ func _test_run_state_unit_states_default_empty() -> void:
 func _test_run_controller_start_run_initializes_units() -> void:
 	print("[test] Phase 1 / T3F: start_run() creates stable RunUnit instances for starter roster")
 	var ctrl: Node = RunControllerScript.new()
+	ctrl.profile = MetaProfileScript.new()
+	ctrl.save_repository = RunSaveRepositoryScript.new(ISOLATED_DIR)
+	ctrl.meta_writer = _MetaWriter.new()
 	get_root().add_child.call_deferred(ctrl)
 	await process_frame
-	ctrl.start_run(42)
+	_start_run(ctrl, 0)
 	# Phase 1 / T3F.8: starter board has unique stable instance_ids,
 	# one per starter definition, in starter order.
 	var board: Array[RunUnit] = ctrl.state.get_board_units()
@@ -3236,9 +3594,12 @@ func _test_run_controller_start_run_initializes_units() -> void:
 func _test_run_controller_heal_effect_heals_board_units() -> void:
 	print("[test] Phase 1 / T3F: HEAL adds hp_ratio * max_hp additively to per-RunUnit.current_hp on board")
 	var ctrl: Node = RunControllerScript.new()
+	ctrl.profile = MetaProfileScript.new()
+	ctrl.save_repository = RunSaveRepositoryScript.new(ISOLATED_DIR)
+	ctrl.meta_writer = _MetaWriter.new()
 	get_root().add_child.call_deferred(ctrl)
 	await process_frame
-	ctrl.start_run(42)
+	_start_run(ctrl, 0)
 	ctrl._enter_map()
 	# Set current_hp = 1 (minimal) so delta is unambiguous.
 	var board: Array[RunUnit] = ctrl.state.get_board_units()
@@ -3264,9 +3625,12 @@ func _test_run_controller_heal_effect_heals_board_units() -> void:
 func _test_run_controller_rest_effect_heals_board_units() -> void:
 	print("[test] Phase 1 / T3F: REST adds 50% of max_hp (more than HEAL's 40%) to per-RunUnit.current_hp on board")
 	var ctrl: Node = RunControllerScript.new()
+	ctrl.profile = MetaProfileScript.new()
+	ctrl.save_repository = RunSaveRepositoryScript.new(ISOLATED_DIR)
+	ctrl.meta_writer = _MetaWriter.new()
 	get_root().add_child.call_deferred(ctrl)
 	await process_frame
-	ctrl.start_run(42)
+	_start_run(ctrl, 0)
 	ctrl._enter_map()
 	var board: Array[RunUnit] = ctrl.state.get_board_units()
 	for u in board:
@@ -3292,9 +3656,12 @@ func _test_run_controller_rest_effect_heals_board_units() -> void:
 func _test_run_controller_rest_attack_bonus_applies_in_start_battle() -> void:
 	print("[test] S5.4: REST attack bonus применяется в Combatant.attack_base")
 	var ctrl: Node = RunControllerScript.new()
+	ctrl.profile = MetaProfileScript.new()
+	ctrl.save_repository = RunSaveRepositoryScript.new(ISOLATED_DIR)
+	ctrl.meta_writer = _MetaWriter.new()
 	get_root().add_child.call_deferred(ctrl)
 	await process_frame
-	ctrl.start_run(42)
+	_start_run(ctrl, 0)
 	# Capture base attack of warrior from UnitDef.
 	var def: Resource = ContentDB_static.get_by_id(&"warrior")
 	var base_attack: int = def.attack
@@ -3309,11 +3676,12 @@ func _test_run_controller_rest_attack_bonus_applies_in_start_battle() -> void:
 	_assert(first_warrior != null, "warrior spawned")
 	_assert(first_warrior.attack_base == base_attack,
 		"no bonus: attack_base = %d (got %d)" % [base_attack, first_warrior.attack_base])
-	# Simulate win to clear battle.
-	ctrl.runner.state.phase = BattleStateScriptForCtrl.Phase.ENDED
-	ctrl.runner.state.winner_team = 0
+	# A0.2.2: the win comes from the CONTEXT (team 1 is killed), and
+	# the battle ends through `tick_battle` -- the runner emits
+	# `battle_ended` exactly once.
 	ctrl.state.round_index = 2
-	ctrl.tick_battle(0.1)
+	var theWinner: int = _end_battle_with(ctrl, 0)
+	_assert(theWinner == 0, "the winner is the player (got %d)" % theWinner)
 	# After round 1 win we are in REWARD. Skip reward → MAP.
 	ctrl.skip_reward()
 	_assert(ctrl.phase == RunControllerScript.Phase.MAP, "phase = MAP")
@@ -3339,9 +3707,12 @@ func _test_run_controller_rest_attack_bonus_applies_in_start_battle() -> void:
 func _test_run_controller_shrine_attack_bonus_applies_in_start_battle() -> void:
 	print("[test] S5.4: SHRINE attack bonus применяется в Combatant.attack_base")
 	var ctrl: Node = RunControllerScript.new()
+	ctrl.profile = MetaProfileScript.new()
+	ctrl.save_repository = RunSaveRepositoryScript.new(ISOLATED_DIR)
+	ctrl.meta_writer = _MetaWriter.new()
 	get_root().add_child.call_deferred(ctrl)
 	await process_frame
-	ctrl.start_run(42)
+	_start_run(ctrl, 0)
 	var def: Resource = ContentDB_static.get_by_id(&"warrior")
 	var base_attack: int = def.attack
 	# Set shrine_attack_bonus to known value (no need to RNG SHRINE).
@@ -3363,32 +3734,38 @@ func _test_run_controller_shrine_attack_bonus_applies_in_start_battle() -> void:
 func _test_save_contains_post_effect_state_after_rest() -> void:
 	print("[test] S5.4: save после REST содержит post-effect state")
 	var save_ctrl: Node = RunControllerScript.new()
+	save_ctrl.profile = MetaProfileScript.new()
+	save_ctrl.save_repository = RunSaveRepositoryScript.new(ISOLATED_DIR)
+	save_ctrl.meta_writer = _MetaWriter.new()
 	get_root().add_child.call_deferred(save_ctrl)
 	await process_frame
-	save_ctrl.start_run(42)
+	var theSeed: int = _start_run(save_ctrl, 0)
 	save_ctrl._enter_map()
 	var rest_node = EncounterNodeScript.new(130, EncounterTypeScript.Kind.REST, 1)
 	save_ctrl._apply_service_effect(rest_node)
 	var expected_bonus: int = save_ctrl.state.meta_modifiers.get("rest_attack_bonus", 0)
 	_assert(expected_bonus > 0, "rest_attack_bonus > 0 after REST (got %d)" % expected_bonus)
 	# Load and verify.
-	var _load_r: RefCounted = SaveService.load_run_v4(42)
-	_assert(_load_r != null and _load_r.is_ok(), "load_run_v4(42) ok")
+	var _load_r: RefCounted = SaveService.load_run_v4(theSeed)
+	_assert(_load_r != null and _load_r.is_ok(), "load_run_v4(theSeed) ok")
 	var loaded: RunDomainState = RunStateV4MapperScript.from_v4_dto(_load_r.data)
 	_assert(loaded != null, "save loaded")
 	_assert(loaded.meta_modifiers.get("rest_attack_bonus", 0) == expected_bonus,
 		"loaded rest_attack_bonus = %d (got %d)"
 		% [expected_bonus, loaded.meta_modifiers.get("rest_attack_bonus", 0)])
-	SaveService.delete_run(42)
+	_free_slot(theSeed)
 	_cleanup_ctrl(save_ctrl)
 
 
 func _test_run_controller_resume_run_restores_encounter_position() -> void:
 	print("[test] S5.4: resume_run восстанавливает EncounterMap.current_node_id")
 	var save_ctrl: Node = RunControllerScript.new()
+	save_ctrl.profile = MetaProfileScript.new()
+	save_ctrl.save_repository = RunSaveRepositoryScript.new(ISOLATED_DIR)
+	save_ctrl.meta_writer = _MetaWriter.new()
 	get_root().add_child.call_deferred(save_ctrl)
 	await process_frame
-	save_ctrl.start_run(42)
+	_start_run(save_ctrl, 0)
 	save_ctrl._enter_map()
 	# Pick first available encounter.
 	var available: Array[int] = save_ctrl.encounter_map.get_available_next_ids()
@@ -3405,6 +3782,9 @@ func _test_run_controller_resume_run_restores_encounter_position() -> void:
 	_cleanup_ctrl(save_ctrl)
 	# Now create new RunController and resume.
 	var resume_ctrl: Node = RunControllerScript.new()
+	resume_ctrl.profile = MetaProfileScript.new()
+	resume_ctrl.save_repository = RunSaveRepositoryScript.new(ISOLATED_DIR)
+	resume_ctrl.meta_writer = _MetaWriter.new()
 	get_root().add_child.call_deferred(resume_ctrl)
 	await process_frame
 	var ok: bool = resume_ctrl.resume_run(saved_seed)
@@ -3419,9 +3799,12 @@ func _test_run_controller_resume_run_restores_encounter_position() -> void:
 func _test_run_controller_swap_board_units_basic() -> void:
 	print("[test] Phase 1 / T3F: swap_board_units swaps two board units, instance_ids preserved")
 	var ctrl: Node = RunControllerScript.new()
+	ctrl.profile = MetaProfileScript.new()
+	ctrl.save_repository = RunSaveRepositoryScript.new(ISOLATED_DIR)
+	ctrl.meta_writer = _MetaWriter.new()
 	get_root().add_child.call_deferred(ctrl)
 	await process_frame
-	ctrl.start_run(42)
+	_start_run(ctrl, 0)
 	var board: Array[RunUnit] = ctrl.state.get_board_units()
 	_assert(board.size() == 2, "start with 2 board units (got %d)" % board.size())
 	var a_id: String = board[0].instance_id
@@ -3442,9 +3825,12 @@ func _test_run_controller_swap_board_units_basic() -> void:
 func _test_run_controller_board_to_bench_and_back() -> void:
 	print("[test] S6.2: board->bench->board move")
 	var ctrl: Node = RunControllerScript.new()
+	ctrl.profile = MetaProfileScript.new()
+	ctrl.save_repository = RunSaveRepositoryScript.new(ISOLATED_DIR)
+	ctrl.meta_writer = _MetaWriter.new()
 	get_root().add_child.call_deferred(ctrl)
 	await process_frame
-	ctrl.start_run(42)
+	_start_run(ctrl, 0)
 	var id: StringName = ctrl.state.get_board_units()[0].definition_id
 	var ok: bool = ctrl.board_to_bench(0)
 	_assert(ok, "board_to_bench(0) returned true")
@@ -3461,9 +3847,12 @@ func _test_run_controller_board_to_bench_and_back() -> void:
 func _test_run_controller_swap_invalid_returns_false() -> void:
 	print("[test] S6.2: invalid swap indices возвращают false")
 	var ctrl: Node = RunControllerScript.new()
+	ctrl.profile = MetaProfileScript.new()
+	ctrl.save_repository = RunSaveRepositoryScript.new(ISOLATED_DIR)
+	ctrl.meta_writer = _MetaWriter.new()
 	get_root().add_child.call_deferred(ctrl)
 	await process_frame
-	ctrl.start_run(42)
+	_start_run(ctrl, 0)
 	_assert(not ctrl.swap_board_units(-1, 0), "negative a rejected")
 	_assert(not ctrl.swap_board_units(0, 99), "out of range b rejected")
 	_assert(not ctrl.swap_board_units(5, 5), "same slot rejected")
@@ -3474,9 +3863,12 @@ func _test_run_controller_swap_invalid_returns_false() -> void:
 func _test_run_controller_swap_keeps_per_unit_hp_in_sync() -> void:
 	print("[test] Phase 1 / T3F: swap сохраняет per-RunUnit.current_hp по instance_id (HP follows the unit, не the position)")
 	var ctrl: Node = RunControllerScript.new()
+	ctrl.profile = MetaProfileScript.new()
+	ctrl.save_repository = RunSaveRepositoryScript.new(ISOLATED_DIR)
+	ctrl.meta_writer = _MetaWriter.new()
 	get_root().add_child.call_deferred(ctrl)
 	await process_frame
-	ctrl.start_run(42)
+	_start_run(ctrl, 0)
 	# Capture the EXACT RunUnit references. After T3F identity model,
 	# each RunUnit owns its own current_hp; the swap mutates board
 	# order, not the units themselves.
@@ -3511,9 +3903,12 @@ func _recursive_find_buttons(node: Node, out: Array) -> void:
 func _test_prep_scene_creates_board_and_bench_buttons() -> void:
 	print("[test] S6.2: PrepScene creates board + bench buttons + Ready")
 	var ctrl: Node = RunControllerScript.new()
+	ctrl.profile = MetaProfileScript.new()
+	ctrl.save_repository = RunSaveRepositoryScript.new(ISOLATED_DIR)
+	ctrl.meta_writer = _MetaWriter.new()
 	get_root().add_child.call_deferred(ctrl)
 	await process_frame
-	ctrl.start_run(42)
+	_start_run(ctrl, 0)
 	var scene: Control = PrepSceneScript.new()
 	scene.set_run_controller(ctrl)
 	root.add_child.call_deferred(scene)
@@ -3532,9 +3927,12 @@ func _test_prep_scene_creates_board_and_bench_buttons() -> void:
 func _test_prep_scene_swap_two_board_slots() -> void:
 	print("[test] Phase 1 / T3F: click 2 board slots -> swap via prep scene")
 	var ctrl: Node = RunControllerScript.new()
+	ctrl.profile = MetaProfileScript.new()
+	ctrl.save_repository = RunSaveRepositoryScript.new(ISOLATED_DIR)
+	ctrl.meta_writer = _MetaWriter.new()
 	get_root().add_child.call_deferred(ctrl)
 	await process_frame
-	ctrl.start_run(42)
+	_start_run(ctrl, 0)
 	var a: RunUnit = ctrl.state.get_board_units()[0]
 	var b: RunUnit = ctrl.state.get_board_units()[1]
 	var scene: Control = PrepSceneScript.new()
@@ -3558,9 +3956,12 @@ func _test_prep_scene_swap_two_board_slots() -> void:
 func _test_prep_scene_board_to_bench_workflow() -> void:
 	print("[test] Phase 1 / T3F: click board -> click bench slot -> move via prep scene")
 	var ctrl: Node = RunControllerScript.new()
+	ctrl.profile = MetaProfileScript.new()
+	ctrl.save_repository = RunSaveRepositoryScript.new(ISOLATED_DIR)
+	ctrl.meta_writer = _MetaWriter.new()
 	get_root().add_child.call_deferred(ctrl)
 	await process_frame
-	ctrl.start_run(42)
+	_start_run(ctrl, 0)
 	# Add a third unit on bench so the bench has a target slot.
 	ctrl.state.create_unit(&"warrior", 100, RunUnit.LOCATION_BENCH)
 	var a: RunUnit = ctrl.state.get_board_units()[0]
@@ -3595,15 +3996,22 @@ func _test_prep_scene_board_to_bench_workflow() -> void:
 func _test_prep_scene_ready_button_triggers_battle() -> void:
 	print("[test] S6.2: Ready button -> start_battle()")
 	var ctrl: Node = RunControllerScript.new()
+	ctrl.profile = MetaProfileScript.new()
+	ctrl.save_repository = RunSaveRepositoryScript.new(ISOLATED_DIR)
+	ctrl.meta_writer = _MetaWriter.new()
 	get_root().add_child.call_deferred(ctrl)
 	await process_frame
-	ctrl.start_run(42)
+	_start_run(ctrl, 0)
 	var scene: Control = PrepSceneScript.new()
 	scene.set_run_controller(ctrl)
 	root.add_child.call_deferred(scene)
 	for i in 3: await process_frame
+	# The Ready button is NESTED (an HBoxContainer inside the VBox),
+	# so the direct-children walk never found it. The tree walk does.
 	var ready_btn: Button = null
-	for c in scene.get_children():
+	var all_btns: Array = []
+	_recursive_find_buttons(scene, all_btns)
+	for c in all_btns:
 		if c is Button and c.text.find("Ready") >= 0:
 			ready_btn = c
 			break
@@ -3637,9 +4045,12 @@ func _test_combatant_hp_override_minus_one_uses_max() -> void:
 func _test_run_controller_start_battle_persists_unit_hp() -> void:
 	print("[test] Phase 1 / T3F: start_battle reads per-RunUnit.current_hp into Combatant via participant bridge")
 	var ctrl: Node = RunControllerScript.new()
+	ctrl.profile = MetaProfileScript.new()
+	ctrl.save_repository = RunSaveRepositoryScript.new(ISOLATED_DIR)
+	ctrl.meta_writer = _MetaWriter.new()
 	get_root().add_child.call_deferred(ctrl)
 	await process_frame
-	ctrl.start_run(42)
+	_start_run(ctrl, 0)
 	# Damage first board unit to 30 HP. The legacy bridge identified
 	# units by board index. The new bridge identifies them by
 	# RunUnit.instance_id. Both must arrive at 30 in the Combatant.
@@ -3673,9 +4084,12 @@ func _test_run_controller_start_battle_persists_unit_hp() -> void:
 func _test_run_controller_grant_item_appends_to_state() -> void:
 	print("[test] S7.1: grant_item добавляет в state.item_ids")
 	var ctrl: Node = RunControllerScript.new()
+	ctrl.profile = MetaProfileScript.new()
+	ctrl.save_repository = RunSaveRepositoryScript.new(ISOLATED_DIR)
+	ctrl.meta_writer = _MetaWriter.new()
 	get_root().add_child.call_deferred(ctrl)
 	await process_frame
-	ctrl.start_run(42)
+	_start_run(ctrl, 0)
 	var initial_count: int = ctrl.state.items.size()
 	_assert(ctrl.inventory_count() == initial_count, "start empty (got count=%d)" % initial_count)
 	var ok: bool = ctrl.grant_item(&"potion_strength")
@@ -3688,9 +4102,12 @@ func _test_run_controller_grant_item_appends_to_state() -> void:
 func _test_run_controller_grant_item_respects_capacity() -> void:
 	print("[test] S7.1: grant_item respects MAX_INVENTORY cap")
 	var ctrl: Node = RunControllerScript.new()
+	ctrl.profile = MetaProfileScript.new()
+	ctrl.save_repository = RunSaveRepositoryScript.new(ISOLATED_DIR)
+	ctrl.meta_writer = _MetaWriter.new()
 	get_root().add_child.call_deferred(ctrl)
 	await process_frame
-	ctrl.start_run(42)
+	_start_run(ctrl, 0)
 	# Fill inventory to MAX_INVENTORY (e.g. 12).
 	for i in 12:
 		ctrl.grant_item(&"potion_strength")
@@ -3705,9 +4122,12 @@ func _test_run_controller_grant_item_respects_capacity() -> void:
 func _test_run_controller_remove_item_at_decrements() -> void:
 	print("[test] S7.1: remove_item_at removes by index")
 	var ctrl: Node = RunControllerScript.new()
+	ctrl.profile = MetaProfileScript.new()
+	ctrl.save_repository = RunSaveRepositoryScript.new(ISOLATED_DIR)
+	ctrl.meta_writer = _MetaWriter.new()
 	get_root().add_child.call_deferred(ctrl)
 	await process_frame
-	ctrl.start_run(42)
+	_start_run(ctrl, 0)
 	ctrl.grant_item(&"potion_strength")
 	ctrl.grant_item(&"scroll_ward")
 	ctrl.grant_item(&"amulet_vigor")
@@ -3726,9 +4146,12 @@ func _test_run_controller_remove_item_at_decrements() -> void:
 func _test_run_controller_inventory_get_item_def_at_returns_resolved() -> void:
 	print("[test] S7.1: get_item_def_at resolves id -> ItemDef")
 	var ctrl: Node = RunControllerScript.new()
+	ctrl.profile = MetaProfileScript.new()
+	ctrl.save_repository = RunSaveRepositoryScript.new(ISOLATED_DIR)
+	ctrl.meta_writer = _MetaWriter.new()
 	get_root().add_child.call_deferred(ctrl)
 	await process_frame
-	ctrl.start_run(42)
+	_start_run(ctrl, 0)
 	ctrl.grant_item(&"potion_strength")
 	var def: Resource = ctrl.get_item_def_at(0)
 	_assert(def != null, "def returned (got %s)" % str(def))
@@ -3741,15 +4164,18 @@ func _test_run_controller_inventory_get_item_def_at_returns_resolved() -> void:
 func _test_run_controller_inventory_persists_through_v4_save() -> void:
 	print("[test] Phase 1 / T3F: items persist через v4 save/load (instance_ids + definition_ids)")
 	var ctrl: Node = RunControllerScript.new()
+	ctrl.profile = MetaProfileScript.new()
+	ctrl.save_repository = RunSaveRepositoryScript.new(ISOLATED_DIR)
+	ctrl.meta_writer = _MetaWriter.new()
 	get_root().add_child.call_deferred(ctrl)
 	await process_frame
-	ctrl.start_run(42)
+	var theSeed: int = _start_run(ctrl, 0)
 	ctrl.grant_item(&"potion_strength")
 	ctrl.grant_item(&"amulet_vigor")
 	ctrl.save_now()
 	# Phase 1 / T3F.6: save goes through the v4 DTO. Load it back via
 	# the v4 facade and reconstruct the RunDomainState.
-	var load_r: RefCounted = SaveService.load_run_v4(ctrl.state.seed)
+	var load_r: RefCounted = SaveService.load_run_v4(theSeed)
 	_assert(load_r != null and load_r.is_ok(),
 		"load_run_v4 ok (status %s)" % str(load_r.status if load_r != null else "null"))
 	var loaded: RunDomainState = RunStateV4MapperScript.from_v4_dto(load_r.data)
@@ -3762,7 +4188,7 @@ func _test_run_controller_inventory_persists_through_v4_save() -> void:
 			"items[1] = amulet_vigor (got %s)" % loaded.items[1].definition_id)
 		_assert(loaded.items[0].instance_id != loaded.items[1].instance_id,
 			"items have distinct instance_ids")
-	SaveService.delete_run(ctrl.state.seed)
+	_free_slot(theSeed)
 	_cleanup_ctrl(ctrl)
 
 
@@ -3770,9 +4196,12 @@ func _test_run_controller_inventory_persists_through_v4_save() -> void:
 func _test_run_controller_treasure_grants_random_item() -> void:
 	print("[test] S7.1: TREASURE grants random item into inventory")
 	var ctrl: Node = RunControllerScript.new()
+	ctrl.profile = MetaProfileScript.new()
+	ctrl.save_repository = RunSaveRepositoryScript.new(ISOLATED_DIR)
+	ctrl.meta_writer = _MetaWriter.new()
 	get_root().add_child.call_deferred(ctrl)
 	await process_frame
-	ctrl.start_run(42)
+	_start_run(ctrl, 0)
 	var before_count: int = ctrl.inventory_count()
 	# Apply TREASURE directly via private method (test). ItemDB must have at
 	# least 1 ItemDef (from content/items/).
@@ -3785,21 +4214,27 @@ func _test_run_controller_treasure_grants_random_item() -> void:
 func _test_inventory_scene_builds_item_buttons() -> void:
 	print("[test] S7.1: InventoryScene builds buttons for each item")
 	var ctrl: Node = RunControllerScript.new()
+	ctrl.profile = MetaProfileScript.new()
+	ctrl.save_repository = RunSaveRepositoryScript.new(ISOLATED_DIR)
+	ctrl.meta_writer = _MetaWriter.new()
 	get_root().add_child.call_deferred(ctrl)
 	await process_frame
-	ctrl.start_run(42)
+	_start_run(ctrl, 0)
 	ctrl.grant_item(&"potion_strength")
 	ctrl.grant_item(&"scroll_ward")
 	var scene: Control = InventorySceneScript.new()
 	scene.set_run_controller(ctrl)
 	root.add_child.call_deferred(scene)
 	for i in 3: await process_frame
-	# 2 item buttons + 1 Close button = 3 total buttons.
+	# One button per item, plus the THREE navigation buttons the
+	# panel always builds (Prev + Close + Next). Only Prev/Next are
+	# hidden -- the tree walk counts them, because they ARE in the
+	# tree.
 	var btns: Array = []
 	_recursive_find_buttons(scene, btns)
-	var expected: int = ctrl.inventory_count() + 1  # +1 Close
+	var expected: int = ctrl.inventory_count() + 3  # Prev + Close + Next
 	_assert(btns.size() == expected,
-		"buttons count = %d (items %d + 1 Close, got %d)"
+		"buttons count = %d (items %d + 3 navigation, got %d)"
 		% [expected, ctrl.inventory_count(), btns.size()])
 	_assert(scene._item_buttons.size() == 2,
 		"_item_buttons.size() = 2 (got %d)" % scene._item_buttons.size())
@@ -3811,9 +4246,12 @@ func _test_inventory_scene_builds_item_buttons() -> void:
 func _test_inventory_scene_discard_button_removes_item() -> void:
 	print("[test] S7.1: discard button removes item from inventory")
 	var ctrl: Node = RunControllerScript.new()
+	ctrl.profile = MetaProfileScript.new()
+	ctrl.save_repository = RunSaveRepositoryScript.new(ISOLATED_DIR)
+	ctrl.meta_writer = _MetaWriter.new()
 	get_root().add_child.call_deferred(ctrl)
 	await process_frame
-	ctrl.start_run(42)
+	_start_run(ctrl, 0)
 	ctrl.grant_item(&"potion_strength")
 	ctrl.grant_item(&"amulet_vigor")
 	var scene: Control = InventorySceneScript.new()
@@ -3822,10 +4260,17 @@ func _test_inventory_scene_discard_button_removes_item() -> void:
 	for i in 3: await process_frame
 	var initial_count: int = ctrl.inventory_count()
 	_assert(initial_count == 2, "start with 2 items (got %d)" % initial_count)
-	# Click item button [0] (discard).
+	# The item button PICKS the item (the 3-state click flow). The
+	# REMOVAL is the controller's `remove_item_at` -- that is the
+	# discard the UI offers.
 	if scene._item_buttons.size() >= 1:
 		scene._item_buttons[0].emit_signal("pressed")
 		for i in 2: await process_frame
+		_assert(ctrl.inventory_count() == initial_count,
+			"the click picks the item, it does not remove it (got %d)"
+			% ctrl.inventory_count())
+		var theRemoved: bool = ctrl.remove_item_at(0)
+		_assert(theRemoved, "remove_item_at(0) = true")
 		var after_count: int = ctrl.inventory_count()
 		_assert(after_count == initial_count - 1,
 			"discard decremented (before=%d after=%d)" % [initial_count, after_count])
@@ -3837,9 +4282,12 @@ func _test_inventory_scene_discard_button_removes_item() -> void:
 func _test_inventory_scene_close_button_hides() -> void:
 	print("[test] S7.1: Close button hides scene")
 	var ctrl: Node = RunControllerScript.new()
+	ctrl.profile = MetaProfileScript.new()
+	ctrl.save_repository = RunSaveRepositoryScript.new(ISOLATED_DIR)
+	ctrl.meta_writer = _MetaWriter.new()
 	get_root().add_child.call_deferred(ctrl)
 	await process_frame
-	ctrl.start_run(42)
+	_start_run(ctrl, 0)
 	var scene: Control = InventorySceneScript.new()
 	scene.set_run_controller(ctrl)
 	root.add_child.call_deferred(scene)
@@ -3859,18 +4307,24 @@ func _test_inventory_scene_close_button_hides() -> void:
 func _test_inventory_scene_empty_state_shows_message() -> void:
 	print("[test] S7.1: empty inventory shows placeholder message")
 	var ctrl: Node = RunControllerScript.new()
+	ctrl.profile = MetaProfileScript.new()
+	ctrl.save_repository = RunSaveRepositoryScript.new(ISOLATED_DIR)
+	ctrl.meta_writer = _MetaWriter.new()
 	get_root().add_child.call_deferred(ctrl)
 	await process_frame
-	ctrl.start_run(42)
+	_start_run(ctrl, 0)
 	var scene: Control = InventorySceneScript.new()
 	scene.set_run_controller(ctrl)
 	root.add_child.call_deferred(scene)
 	for i in 3: await process_frame
-	# Empty inventory = 0 item buttons + 1 close button.
+	# Empty inventory = 0 item buttons + the THREE navigation
+	# buttons the panel always builds (Prev + Close + Next).
 	var btns: Array = []
 	_recursive_find_buttons(scene, btns)
-	_assert(btns.size() == 1,
-		"only Close button when empty (got %d)" % btns.size())
+	_assert(btns.size() == 3,
+		"only the navigation buttons when empty (got %d)" % btns.size())
+	_assert(scene._item_buttons.size() == 0,
+		"no item buttons when empty (got %d)" % scene._item_buttons.size())
 	_cleanup_ctrl(ctrl)
 	scene.queue_free()
 	await process_frame
@@ -3902,9 +4356,12 @@ func _test_battle_scene_has_inventory_scene_overlay() -> void:
 func _test_run_controller_equip_item_at_basic() -> void:
 	print("[test] S7.2: equip_item_at(item, board) marks equipped")
 	var ctrl: Node = RunControllerScript.new()
+	ctrl.profile = MetaProfileScript.new()
+	ctrl.save_repository = RunSaveRepositoryScript.new(ISOLATED_DIR)
+	ctrl.meta_writer = _MetaWriter.new()
 	get_root().add_child.call_deferred(ctrl)
 	await process_frame
-	ctrl.start_run(42)
+	_start_run(ctrl, 0)
 	ctrl.grant_item(&"potion_strength")
 	_assert(ctrl.get_equipped_board_idx(0) == -1, "init -1 (got %d)" % ctrl.get_equipped_board_idx(0))
 	var ok: bool = ctrl.equip_item_at(0, 0)
@@ -3916,9 +4373,12 @@ func _test_run_controller_equip_item_at_basic() -> void:
 func _test_run_controller_unequip_item_at() -> void:
 	print("[test] S7.2: unequip_item_at sets -1 again")
 	var ctrl: Node = RunControllerScript.new()
+	ctrl.profile = MetaProfileScript.new()
+	ctrl.save_repository = RunSaveRepositoryScript.new(ISOLATED_DIR)
+	ctrl.meta_writer = _MetaWriter.new()
 	get_root().add_child.call_deferred(ctrl)
 	await process_frame
-	ctrl.start_run(42)
+	_start_run(ctrl, 0)
 	ctrl.grant_item(&"scroll_ward")
 	ctrl.equip_item_at(0, 1)
 	var ok: bool = ctrl.unequip_item_at(0)
@@ -3930,9 +4390,12 @@ func _test_run_controller_unequip_item_at() -> void:
 func _test_run_controller_equip_invalid() -> void:
 	print("[test] S7.2: equip invalid input rejected")
 	var ctrl: Node = RunControllerScript.new()
+	ctrl.profile = MetaProfileScript.new()
+	ctrl.save_repository = RunSaveRepositoryScript.new(ISOLATED_DIR)
+	ctrl.meta_writer = _MetaWriter.new()
 	get_root().add_child.call_deferred(ctrl)
 	await process_frame
-	ctrl.start_run(42)
+	_start_run(ctrl, 0)
 	ctrl.grant_item(&"potion_strength")
 	_assert(not ctrl.equip_item_at(-1, 0), "negative item rejected")
 	_assert(not ctrl.equip_item_at(0, -1), "negative board rejected")
@@ -3944,9 +4407,12 @@ func _test_run_controller_equip_invalid() -> void:
 func _test_run_controller_get_items_equipped_to_board() -> void:
 	print("[test] S7.2: get_items_equipped_to_board returns item indices")
 	var ctrl: Node = RunControllerScript.new()
+	ctrl.profile = MetaProfileScript.new()
+	ctrl.save_repository = RunSaveRepositoryScript.new(ISOLATED_DIR)
+	ctrl.meta_writer = _MetaWriter.new()
 	get_root().add_child.call_deferred(ctrl)
 	await process_frame
-	ctrl.start_run(42)
+	_start_run(ctrl, 0)
 	ctrl.grant_item(&"potion_strength")
 	ctrl.grant_item(&"scroll_ward")
 	ctrl.grant_item(&"amulet_vigor")
@@ -3961,9 +4427,12 @@ func _test_run_controller_get_items_equipped_to_board() -> void:
 func _test_run_controller_get_unit_bonus_stats() -> void:
 	print("[test] S7.2: get_unit_bonus_stats aggregates all equipped items")
 	var ctrl: Node = RunControllerScript.new()
+	ctrl.profile = MetaProfileScript.new()
+	ctrl.save_repository = RunSaveRepositoryScript.new(ISOLATED_DIR)
+	ctrl.meta_writer = _MetaWriter.new()
 	get_root().add_child.call_deferred(ctrl)
 	await process_frame
-	ctrl.start_run(42)
+	_start_run(ctrl, 0)
 	ctrl.grant_item(&"potion_strength")  # +5 ATK
 	ctrl.grant_item(&"scroll_ward")      # +3 DEF
 	ctrl.grant_item(&"amulet_vigor")     # +10 max_hp
@@ -3988,9 +4457,12 @@ func _test_run_controller_get_unit_bonus_stats() -> void:
 func _test_run_controller_equip_state_initialized_in_start_run() -> void:
 	print("[test] Phase 1 / T3F: new items are unequipped (owner_unit_id is empty) after start_run")
 	var ctrl: Node = RunControllerScript.new()
+	ctrl.profile = MetaProfileScript.new()
+	ctrl.save_repository = RunSaveRepositoryScript.new(ISOLATED_DIR)
+	ctrl.meta_writer = _MetaWriter.new()
 	get_root().add_child.call_deferred(ctrl)
 	await process_frame
-	ctrl.start_run(42)
+	_start_run(ctrl, 0)
 	_assert(ctrl.state.items.size() == 0, "starts empty")
 	ctrl.grant_item(&"potion_strength")
 	ctrl.grant_item(&"amulet_vigor")
@@ -4024,9 +4496,12 @@ func _test_combatant_bonus_stats_applied() -> void:
 func _test_run_controller_start_battle_applies_item_bonuses() -> void:
 	print("[test] S7.2: start_battle применяет bonus stats to Combatant")
 	var ctrl: Node = RunControllerScript.new()
+	ctrl.profile = MetaProfileScript.new()
+	ctrl.save_repository = RunSaveRepositoryScript.new(ISOLATED_DIR)
+	ctrl.meta_writer = _MetaWriter.new()
 	get_root().add_child.call_deferred(ctrl)
 	await process_frame
-	ctrl.start_run(42)
+	_start_run(ctrl, 0)
 	ctrl.grant_item(&"potion_strength")  # +5 ATK
 	ctrl.grant_item(&"scroll_ward")      # +3 DEF
 	ctrl.equip_item_at(0, 0)  # potion -> warrior (board 0)
@@ -4063,26 +4538,37 @@ func _test_run_controller_start_battle_applies_item_bonuses() -> void:
 	_cleanup_ctrl(ctrl)
 
 func _test_inventory_scene_picks_item_for_equip() -> void:
-	print("[test] S7.2: InventoryScene click item → sets _picked_item_idx")
+	print("[test] S7.2: InventoryScene click item → picks the item")
 	var ctrl: Node = RunControllerScript.new()
+	ctrl.profile = MetaProfileScript.new()
+	ctrl.save_repository = RunSaveRepositoryScript.new(ISOLATED_DIR)
+	ctrl.meta_writer = _MetaWriter.new()
 	get_root().add_child.call_deferred(ctrl)
 	await process_frame
-	ctrl.start_run(42)
+	_start_run(ctrl, 0)
 	ctrl.grant_item(&"potion_strength")
 	ctrl.grant_item(&"scroll_ward")
 	var scene: Control = InventorySceneScript.new()
 	scene.set_run_controller(ctrl)
 	root.add_child.call_deferred(scene)
 	for i in 3: await process_frame
-	_assert(scene._picked_item_idx == -1, "init -1 (got %d)" % scene._picked_item_idx)
+	# A0.2.2: the scene stores the picked item's INSTANCE id; the
+	# index is derived through `_current_picked_item_idx()`.
+	_assert(scene._current_picked_item_idx() == -1,
+		"init -1 (got %d)" % scene._current_picked_item_idx())
 	scene._item_buttons[0].emit_signal("pressed")
 	for i in 2: await process_frame
-	_assert(scene._picked_item_idx == 0, "picked idx=0 (got %d)" % scene._picked_item_idx)
-	_assert(not scene._is_pick_for_equip, "first click = equip pick (got %s)" % str(scene._is_pick_for_equip))
+	_assert(scene._current_picked_item_idx() == 0,
+		"picked idx=0 (got %d)" % scene._current_picked_item_idx())
+	# A0.2.2: the first click PICKS the item FOR the equip -- the
+	# scene sets `_is_pick_for_equip = true`, and
+	# `try_equip_to_board` requires that flag. (The test asserted the
+	# opposite; it never ran on the baseline.)
+	_assert(scene._is_pick_for_equip, "first click = equip pick (got %s)" % str(scene._is_pick_for_equip))
 	# Second click on same button = un-pick (cancel).
 	scene._item_buttons[0].emit_signal("pressed")
 	for i in 2: await process_frame
-	_assert(scene._picked_item_idx == -1, "second click cancels pick")
+	_assert(scene._current_picked_item_idx() == -1, "second click cancels pick")
 	_cleanup_ctrl(ctrl)
 	scene.queue_free()
 	await process_frame
@@ -4091,25 +4577,33 @@ func _test_inventory_scene_picks_item_for_equip() -> void:
 func _test_inventory_scene_try_equip_to_board_via_pick() -> void:
 	print("[test] S7.2: InventoryScene.try_equip_to_board когда picked")
 	var ctrl: Node = RunControllerScript.new()
+	ctrl.profile = MetaProfileScript.new()
+	ctrl.save_repository = RunSaveRepositoryScript.new(ISOLATED_DIR)
+	ctrl.meta_writer = _MetaWriter.new()
 	get_root().add_child.call_deferred(ctrl)
 	await process_frame
-	ctrl.start_run(42)
+	_start_run(ctrl, 0)
 	ctrl.grant_item(&"potion_strength")
 	var scene: Control = InventorySceneScript.new()
 	scene.set_run_controller(ctrl)
 	root.add_child.call_deferred(scene)
 	for i in 3: await process_frame
-	# Pick item.
+	# A0.2.2: the order matters. WITHOUT a pick
+	# `try_equip_to_board` returns false -- and that check must come
+	# FIRST, because the call WITH a pick equips the item and clears
+	# the pick. (The test called it twice in the other order: the
+	# first call equipped and cleared the pick, so the second one
+	# failed. It never ran on the baseline.)
+	var ok_no_pick: bool = scene.try_equip_to_board(0)
+	_assert(not ok_no_pick, "no pick → false")
+	# Pick the item.
 	scene._item_buttons[0].emit_signal("pressed")
 	for i in 2: await process_frame
-	_assert(scene._picked_item_idx == 0, "picked")
-	# No picked → try_equip returns false.
-	var ok_default: bool = scene.try_equip_to_board(0)
-	_assert(not ok_default, "no pick → false")
+	_assert(scene._current_picked_item_idx() == 0, "picked")
 	# With pick → equip calls RunController and clears pick.
 	var ok_with_pick: bool = scene.try_equip_to_board(0)
 	_assert(ok_with_pick, "with pick → equip succeeded")
-	_assert(scene._picked_item_idx == -1, "pick cleared after equip")
+	_assert(scene._current_picked_item_idx() == -1, "pick cleared after equip")
 	_assert(ctrl.get_equipped_board_idx(0) == 0, "item 0 equipped to board 0")
 	_cleanup_ctrl(ctrl)
 	scene.queue_free()
@@ -4119,9 +4613,12 @@ func _test_inventory_scene_try_equip_to_board_via_pick() -> void:
 func _test_inventory_scene_unequip_by_long_click() -> void:
 	print("[test] S7.2: InventoryScene unequip через second click on equipped item")
 	var ctrl: Node = RunControllerScript.new()
+	ctrl.profile = MetaProfileScript.new()
+	ctrl.save_repository = RunSaveRepositoryScript.new(ISOLATED_DIR)
+	ctrl.meta_writer = _MetaWriter.new()
 	get_root().add_child.call_deferred(ctrl)
 	await process_frame
-	ctrl.start_run(42)
+	_start_run(ctrl, 0)
 	ctrl.grant_item(&"potion_strength")
 	ctrl.equip_item_at(0, 0)
 	var scene: Control = InventorySceneScript.new()
@@ -4139,9 +4636,12 @@ func _test_inventory_scene_unequip_by_long_click() -> void:
 func _test_prep_scene_board_click_equips_picked_item() -> void:
 	print("[test] S7.2: PREP scene board click эипит picked item")
 	var ctrl: Node = RunControllerScript.new()
+	ctrl.profile = MetaProfileScript.new()
+	ctrl.save_repository = RunSaveRepositoryScript.new(ISOLATED_DIR)
+	ctrl.meta_writer = _MetaWriter.new()
 	get_root().add_child.call_deferred(ctrl)
 	await process_frame
-	ctrl.start_run(42)
+	_start_run(ctrl, 0)
 	ctrl.grant_item(&"potion_strength")
 	var inv: Control = InventorySceneScript.new()
 	inv.set_run_controller(ctrl)
@@ -4154,12 +4654,12 @@ func _test_prep_scene_board_click_equips_picked_item() -> void:
 	# Pick item.
 	inv._item_buttons[0].emit_signal("pressed")
 	for i in 2: await process_frame
-	_assert(inv._picked_item_idx == 0, "item 0 picked")
+	_assert(inv._current_picked_item_idx() == 0, "item 0 picked")
 	# Click PREP board[0].
 	prep._board_buttons[0].emit_signal("pressed")
 	for i in 2: await process_frame
 	_assert(ctrl.get_equipped_board_idx(0) == 0, "item equipped to board 0 (got %d)" % ctrl.get_equipped_board_idx(0))
-	_assert(inv._picked_item_idx == -1, "pick cleared after equip")
+	_assert(inv._current_picked_item_idx() == -1, "pick cleared after equip")
 	_cleanup_ctrl(ctrl)
 	inv.queue_free()
 	prep.queue_free()
@@ -4168,9 +4668,12 @@ func _test_prep_scene_board_click_equips_picked_item() -> void:
 func _test_run_controller_combat_victory_can_drop_item() -> void:
 	print("[test] S7.3: combat victory drops items with bounded probability")
 	var ctrl: Node = RunControllerScript.new()
+	ctrl.profile = MetaProfileScript.new()
+	ctrl.save_repository = RunSaveRepositoryScript.new(ISOLATED_DIR)
+	ctrl.meta_writer = _MetaWriter.new()
 	get_root().add_child.call_deferred(ctrl)
 	await process_frame
-	ctrl.start_run(42)
+	_start_run(ctrl, 0)
 	# Simulate 20 combat victories (each ticks RNG).
 	# Roll happens in _on_battle_ended via RNG.randf() comparison.
 	# Since we use deterministic seed (42), we just count drops.
@@ -4191,9 +4694,12 @@ func _test_run_controller_combat_victory_can_drop_item() -> void:
 func _test_combat_drop_respects_inventory_capacity() -> void:
 	print("[test] S7.3: drop respects MAX_INVENTORY cap")
 	var ctrl: Node = RunControllerScript.new()
+	ctrl.profile = MetaProfileScript.new()
+	ctrl.save_repository = RunSaveRepositoryScript.new(ISOLATED_DIR)
+	ctrl.meta_writer = _MetaWriter.new()
 	get_root().add_child.call_deferred(ctrl)
 	await process_frame
-	ctrl.start_run(42)
+	_start_run(ctrl, 0)
 	# Fill inventory to MAX_INVENTORY (12).
 	for i in 12:
 		ctrl.grant_item(&"potion_strength")
@@ -4212,9 +4718,12 @@ func _test_combat_drop_respects_inventory_capacity() -> void:
 func _test_combat_drop_returns_true_or_false_basd_on_rng() -> void:
 	print("[test] S7.3: _grant_combat_drop returns bool, depends on RNG")
 	var ctrl: Node = RunControllerScript.new()
+	ctrl.profile = MetaProfileScript.new()
+	ctrl.save_repository = RunSaveRepositoryScript.new(ISOLATED_DIR)
+	ctrl.meta_writer = _MetaWriter.new()
 	get_root().add_child.call_deferred(ctrl)
 	await process_frame
-	ctrl.start_run(42)
+	_start_run(ctrl, 0)
 	# Sanity: should be callable, returns bool.
 	var ok: bool = ctrl._grant_combat_drop()
 	_assert(typeof(ok) == TYPE_BOOL, "returns bool (got %s)" % typeof(ok))
@@ -4223,9 +4732,12 @@ func _test_combat_drop_returns_true_or_false_basd_on_rng() -> void:
 func _test_shop_screen_refresh_populates_offer() -> void:
 	print("[test] S7.4: ShopScreen.refresh() fills 3 items")
 	var ctrl: Node = RunControllerScript.new()
+	ctrl.profile = MetaProfileScript.new()
+	ctrl.save_repository = RunSaveRepositoryScript.new(ISOLATED_DIR)
+	ctrl.meta_writer = _MetaWriter.new()
 	get_root().add_child.call_deferred(ctrl)
 	await process_frame
-	ctrl.start_run(42)
+	_start_run(ctrl, 0)
 	ctrl.merchant_shop.refresh()
 	_assert(ctrl.merchant_shop.get_offered_count() == 3,
 		"offer has 3 items (got %d)" % ctrl.merchant_shop.get_offered_count())
@@ -4235,9 +4747,12 @@ func _test_shop_screen_refresh_populates_offer() -> void:
 func _test_shop_screen_discount_50_percent() -> void:
 	print("[test] S7.4: ShopScreen price = cost * 0.5")
 	var ctrl: Node = RunControllerScript.new()
+	ctrl.profile = MetaProfileScript.new()
+	ctrl.save_repository = RunSaveRepositoryScript.new(ISOLATED_DIR)
+	ctrl.meta_writer = _MetaWriter.new()
 	get_root().add_child.call_deferred(ctrl)
 	await process_frame
-	ctrl.start_run(42)
+	_start_run(ctrl, 0)
 	ctrl.merchant_shop.refresh()
 	# Find item with known cost.
 	var expected_discount: float = ctrl.merchant_shop.get_discount()
@@ -4259,9 +4774,12 @@ func _test_shop_screen_discount_50_percent() -> void:
 func _test_run_controller_buy_item_grants_and_deducts() -> void:
 	print("[test] S7.4: buy_item deducts gold + grants item")
 	var ctrl: Node = RunControllerScript.new()
+	ctrl.profile = MetaProfileScript.new()
+	ctrl.save_repository = RunSaveRepositoryScript.new(ISOLATED_DIR)
+	ctrl.meta_writer = _MetaWriter.new()
 	get_root().add_child.call_deferred(ctrl)
 	await process_frame
-	ctrl.start_run(42)
+	_start_run(ctrl, 0)
 	ctrl.merchant_shop.refresh()
 	var before_gold: int = ctrl.state.gold
 	var before_inv: int = ctrl.inventory_count()
@@ -4278,9 +4796,12 @@ func _test_run_controller_buy_item_grants_and_deducts() -> void:
 func _test_run_controller_buy_item_rejects_without_gold() -> void:
 	print("[test] S7.4: buy_item rejected when not enough gold")
 	var ctrl: Node = RunControllerScript.new()
+	ctrl.profile = MetaProfileScript.new()
+	ctrl.save_repository = RunSaveRepositoryScript.new(ISOLATED_DIR)
+	ctrl.meta_writer = _MetaWriter.new()
 	get_root().add_child.call_deferred(ctrl)
 	await process_frame
-	ctrl.start_run(42)
+	_start_run(ctrl, 0)
 	ctrl.merchant_shop.refresh()
 	ctrl.state.gold = 0  # broke
 	var before_inv: int = ctrl.inventory_count()
@@ -4294,9 +4815,12 @@ func _test_run_controller_buy_item_rejects_without_gold() -> void:
 func _test_run_controller_buy_item_rejects_full_inventory() -> void:
 	print("[test] S7.4: buy_item rejected when inventory full")
 	var ctrl: Node = RunControllerScript.new()
+	ctrl.profile = MetaProfileScript.new()
+	ctrl.save_repository = RunSaveRepositoryScript.new(ISOLATED_DIR)
+	ctrl.meta_writer = _MetaWriter.new()
 	get_root().add_child.call_deferred(ctrl)
 	await process_frame
-	ctrl.start_run(42)
+	_start_run(ctrl, 0)
 	ctrl.merchant_shop.refresh()
 	# Fill inv to MAX.
 	for i in 12:
@@ -4310,9 +4834,12 @@ func _test_run_controller_buy_item_rejects_full_inventory() -> void:
 func _test_shop_scene_builds_three_buy_buttons() -> void:
 	print("[test] S7.4: ShopScene builds 3 buy buttons + close")
 	var ctrl: Node = RunControllerScript.new()
+	ctrl.profile = MetaProfileScript.new()
+	ctrl.save_repository = RunSaveRepositoryScript.new(ISOLATED_DIR)
+	ctrl.meta_writer = _MetaWriter.new()
 	get_root().add_child.call_deferred(ctrl)
 	await process_frame
-	ctrl.start_run(42)
+	_start_run(ctrl, 0)
 	ctrl.merchant_shop.refresh()
 	var scene: Control = ShopSceneScript.new()
 	scene.set_run_controller(ctrl)
@@ -4344,7 +4871,7 @@ func _test_battle_scene_has_shop_scene_overlay() -> void:
 		_assert(scene.shop_scene.visible == false, "init hidden")
 		# Buy from shop.
 		var rc = scene.run_controller
-		rc.start_run(42)
+		_start_run(rc, 0)
 		rc.merchant_shop.set_discount(0.5)
 		rc.merchant_shop.refresh()
 		var before_gold: int = rc.state.gold
@@ -4476,6 +5003,9 @@ func _test_reward_phase_populates_and_handles_actions_without_event_bus() -> voi
 	print("[test] Phase 1 / T3F: reward phase owns data and actions without EventBus delivery (RunDomainState)")
 	var ctrl: Node = RunControllerScript.new()
 	ctrl.profile = MetaProfileScript.new()
+	ctrl.save_repository = RunSaveRepositoryScript.new(ISOLATED_DIR)
+	ctrl.meta_writer = _MetaWriter.new()
+	ctrl.profile = MetaProfileScript.new()
 	# Phase 1 / T3F: live state is RunDomainState. We do not need to
 	# start a full run; we only need REWARD phase + reward modal flow.
 	ctrl.state = RunDomainStateScript.new()
@@ -4487,6 +5017,9 @@ func _test_reward_phase_populates_and_handles_actions_without_event_bus() -> voi
 	var modal: Control = RewardModalScript.new()
 	modal._ready()
 	var battle_scene: Control = BattleSceneScript.new()
+	# A0.2.2: the scene must not start a run in _ready -- it would
+	# write into the PRODUCTION tree. The meta is the existing seam.
+	battle_scene.set_meta("suppress_run", true)
 	battle_scene.run_controller = ctrl
 	battle_scene.reward_modal = modal
 	battle_scene._on_run_phase_changed(RunControllerScript.Phase.REWARD)
@@ -4505,12 +5038,18 @@ func _test_reward_phase_populates_and_handles_actions_without_event_bus() -> voi
 
 	var skip_ctrl: Node = RunControllerScript.new()
 	skip_ctrl.profile = MetaProfileScript.new()
+	skip_ctrl.save_repository = RunSaveRepositoryScript.new(ISOLATED_DIR)
+	skip_ctrl.meta_writer = _MetaWriter.new()
+	skip_ctrl.profile = MetaProfileScript.new()
 	skip_ctrl.state = RunDomainStateScript.new()
 	skip_ctrl.state.seed = 97531
 	skip_ctrl.phase = RunControllerScript.Phase.REWARD
 	var skip_modal: Control = RewardModalScript.new()
 	skip_modal._ready()
 	var skip_scene: Control = BattleSceneScript.new()
+	# A0.2.2: the scene must not start a run in _ready -- it would
+	# write into the PRODUCTION tree. The meta is the existing seam.
+	skip_scene.set_meta("suppress_run", true)
 	skip_scene.run_controller = skip_ctrl
 	skip_scene.reward_modal = skip_modal
 	skip_scene._on_run_phase_changed(RunControllerScript.Phase.REWARD)

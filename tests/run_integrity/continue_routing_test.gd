@@ -92,6 +92,12 @@ func _test_B_new_run_reaches_start_run() -> void:
 	await process_frame
 
 	var before: int = controller.state.seed
+	# A0.2.2: the seed's slot must be FREE -- the leftovers of
+	# a previous execution would make it OCCUPIED and the run
+	# would be refused. The suite owns its tree.
+	var theFreeRepo: Object = controller.get("save_repository")
+	if theFreeRepo != null:
+		theFreeRepo.delete_run(4242)
 	controller.start_run(4242)
 	_assert(controller.state.seed == 4242, "NEW RUN starts with the requested seed")
 	_assert(controller.state.round_index == 1, "NEW RUN starts at round 1")
@@ -118,6 +124,12 @@ func _test_C_continue_reaches_resume_run() -> void:
 
 	# Build a persisted run, then change the live state so that a
 	# resume is distinguishable from a start.
+	# A0.2.2: the seed's slot must be FREE -- the leftovers of
+	# a previous execution would make it OCCUPIED and the run
+	# would be refused. The suite owns its tree.
+	var theFreeRepo_127: Object = 	controller.get("save_repository")
+	if theFreeRepo_127 != null:
+		theFreeRepo_127.delete_run(seed)
 	controller.start_run(seed)
 	controller.state.gold = 777
 	controller.state.round_index = 3
@@ -157,6 +169,12 @@ func _test_D_failed_continue_never_falls_back_to_start_run() -> void:
 	await process_frame
 
 	# A live run that must not be touched by the failed resume.
+	# A0.2.2: the seed's slot must be FREE -- the leftovers of
+	# a previous execution would make it OCCUPIED and the run
+	# would be refused. The suite owns its tree.
+	var theFreeRepo: Object = controller.get("save_repository")
+	if theFreeRepo != null:
+		theFreeRepo.delete_run(515151)
 	controller.start_run(515151)
 	controller.state.gold = 4242
 	var seed_before: int = controller.state.seed
@@ -194,6 +212,12 @@ func _test_E_continue_does_not_overwrite_the_save() -> void:
 	get_root().add_child.call_deferred(controller)
 	await process_frame
 
+	# A0.2.2: the seed's slot must be FREE -- the leftovers of
+	# a previous execution would make it OCCUPIED and the run
+	# would be refused. The suite owns its tree.
+	var theFreeRepo_209: Object = 	controller.get("save_repository")
+	if theFreeRepo_209 != null:
+		theFreeRepo_209.delete_run(seed)
 	controller.start_run(seed)
 	controller.state.gold = 31337
 	controller.save_now()

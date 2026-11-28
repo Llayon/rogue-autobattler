@@ -36,9 +36,27 @@ var _passed: int = 0
 var _failed: int = 0
 
 
+## Removes every file of the isolated tree.
+##
+## A0.2.2: the suite owns its tree. The leftovers of a previous
+## execution would make the seed's slot OCCUPIED, and the run would be
+## refused.
+func _clear_isolated_tree() -> void:
+	var theDir: DirAccess = DirAccess.open(ISOLATED_DIR)
+	if theDir == null:
+		return
+	for theFile in theDir.get_files():
+		DirAccess.remove_absolute(
+			ProjectSettings.globalize_path(ISOLATED_DIR + theFile))
+
+
 func _initialize() -> void:
 	DirAccess.make_dir_recursive_absolute(
 		ProjectSettings.globalize_path(ISOLATED_DIR))
+	# A0.2.2: the suite owns its tree. The leftovers of a previous
+	# execution would make the seed's slot OCCUPIED, and the run would
+	# be refused.
+	_clear_isolated_tree()
 	SaveServiceScript.set_meta_store_for_test(
 		MetaStoreScript.new(ISOLATED_DIR + "meta/"))
 	await _test_A_a_meta_only_retry_does_not_rewrite_the_checkpoint()
@@ -188,6 +206,12 @@ func _make_controller(seed_value: int) -> Node:
 	await process_frame
 	ctrl.profile = MetaProfileScript.new()
 	ctrl.profile.unlocked_units = [&"warrior", &"archer"] as Array[StringName]
+	# A0.2.2: the seed's slot must be FREE -- the leftovers of
+	# a previous execution would make it OCCUPIED and the run
+	# would be refused. The suite owns its tree.
+	var theFreeRepo_209: Object = 	ctrl.get("save_repository")
+	if theFreeRepo_209 != null:
+		theFreeRepo_209.delete_run(seed_value)
 	ctrl.start_run(seed_value)
 	await process_frame
 	return ctrl

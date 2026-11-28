@@ -105,6 +105,8 @@ func _test_D_a_numeric_state_is_never_written() -> void:
 func _dto_with_rng(rng: Dictionary) -> Dictionary:
 	return {
 		"schema_version": 5, "game_build": "", "run_id": "run_888", "seed": 888,
+		# A0.2.1: the canonical DTO carries the three additive fields.
+		"run_instance_id": "", "run_status": "active", "pending_txn": {},
 		"round_index": 1, "phase": "prep", "gold": 0,
 		"units": [], "items": [],
 		"next_unit_instance_seq": 1, "next_item_instance_seq": 1,

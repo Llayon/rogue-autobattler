@@ -18,6 +18,18 @@ var fail_methods: Dictionary = {}
 ## window between the two renames of the commit protocol.
 var fail_after: int = 0
 
+## A0.2.2: the number of calls that fail EXACTLY ONCE.
+##
+## `fail_after` fails every call from the N-th on, so a later call
+## never succeeds again. That makes two different refusals
+## indistinguishable: the target is not removed either way.
+##
+## `fail_once_after` fails exactly ONE call -- the N-th -- and lets
+## the later calls succeed. It is the knob for "the commit-old's
+## removal fails, the target's removal succeeds": the fail-fast
+## contract (the target must survive) becomes observable.
+var fail_once_after: int = -1
+
 ## A0.1: the write SUCCEEDS but the bytes that land are garbage.
 ## This is the "the write was interrupted" case that a plain failure
 ## cannot express: the operation reports success and the file is
@@ -33,6 +45,10 @@ func _should_fail(theMethod: StringName) -> bool:
 	_calls[theMethod] = theCount + 1
 	if not fail_methods.get(theMethod, false):
 		return false
+	# A0.2.2: the ONCE mode fails exactly the N-th call and lets the
+	# later ones succeed.
+	if fail_once_after >= 0 and theMethod == &"remove":
+		return theCount == fail_once_after
 	return theCount >= fail_after
 
 

@@ -32,6 +32,17 @@ extends SceneTree
 const RunControllerScript = preload("res://core/progression/run_controller.gd")
 const BalanceScript = preload("res://core/balance.gd")
 
+## A0.2.2: the suite's isolated save tree.
+const ISOLATED_DIR: String = "user://run_domain_lives_cap/"
+const RunSaveRepositoryScript = preload("res://core/save/run_save_repository.gd")
+
+## A meta writer that does NOT touch the production meta file.
+class _MetaWriter:
+	extends RefCounted
+	func write_meta(profile: Object) -> bool:
+		return true
+
+
 var _passed: int = 0
 var _failed: int = 0
 
@@ -103,11 +114,24 @@ func _run() -> void:
 	# settings suite then sees, and the Continue button would be
 	# visible where the suite expects it hidden.
 	var ctrl: Node = RunControllerScript.new()
+	# A0.2.2: the suite owns its tree. The controller writes the
+	# checkpoint AND the meta profile, so both must be redirected: the
+	# repository seam for the runs, the meta writer seam for the
+	# profile. Without them the suite writes into the production
+	# `user://saves` and the developer's own profile.
+	ctrl.save_repository = RunSaveRepositoryScript.new(ISOLATED_DIR)
+	ctrl.meta_writer = _MetaWriter.new()
 	root.add_child.call_deferred(ctrl)
 	await process_frame
 	var seed_value: int = 8109
-	var checkpoint: String = "user://saves/runs/run_%d.tres" % seed_value
+	var checkpoint: String = ISOLATED_DIR + "run_%d.tres" % seed_value
 	_remove_file(checkpoint)
+	# A0.2.2: the seed's slot must be FREE -- the leftovers of
+	# a previous execution would make it OCCUPIED and the run
+	# would be refused. The suite owns its tree.
+	var theFreeRepo: Object = ctrl.get("save_repository")
+	if theFreeRepo != null:
+		theFreeRepo.delete_run(seed_value)
 	ctrl.start_run(seed_value)
 
 	ctrl.state.lives = BalanceScript.STARTING_LIVES

@@ -151,6 +151,12 @@ func _make_controller(seed_value: int) -> Node:
 	await process_frame
 	ctrl.profile = MetaProfileScript.new()
 	ctrl.profile.unlocked_units = [&"warrior", &"archer"] as Array[StringName]
+	# A0.2.2: the seed's slot must be FREE -- the leftovers of
+	# a previous execution would make it OCCUPIED and the run
+	# would be refused. The suite owns its tree.
+	var theFreeRepo_154: Object = 	ctrl.get("save_repository")
+	if theFreeRepo_154 != null:
+		theFreeRepo_154.delete_run(seed_value)
 	ctrl.start_run(seed_value)
 	await process_frame
 	return ctrl
@@ -209,6 +215,8 @@ func _disk_dto(seed_value: int) -> Dictionary:
 func _good_dto(seed_value: int) -> Dictionary:
 	return {
 		"schema_version": 5, "game_build": "", "run_id": "run_%d" % seed_value,
+		# A0.2.1: the canonical DTO carries the three additive fields.
+		"run_instance_id": "", "run_status": "active", "pending_txn": {},
 		"seed": seed_value, "round_index": 1, "phase": "prep", "gold": 0,
 		"units": [], "items": [],
 		"next_unit_instance_seq": 1, "next_item_instance_seq": 1,

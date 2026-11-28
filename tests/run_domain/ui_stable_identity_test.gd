@@ -8,6 +8,8 @@ extends SceneTree
 ## when the underlying projection is mutated between events.
 
 const RunControllerScript = preload("res://core/progression/run_controller.gd")
+const MetaStoreScript = preload("res://core/save/meta_store.gd")
+const SaveServiceScript = preload("res://core/save/save_service.gd")
 const RunDomainStateScript = preload("res://core/progression/run_domain_state.gd")
 const RunUnitScript = preload("res://core/progression/run_unit.gd")
 const RunItemScript = preload("res://core/progression/run_item.gd")
@@ -18,11 +20,20 @@ var _failed: int = 0
 
 
 func _initialize() -> void:
+	# A0.2.2: the controllers of this suite have NO meta writer, so
+	# their `_save_meta` falls back to the service -- and that writes
+	# the PRODUCTION profile. The EXISTING meta-store seam redirects
+	# that path into an isolated directory.
+	SaveServiceScript.set_meta_store_for_test(
+		MetaStoreScript.new("user://run_domain_ui_stable/meta/"))
 	await _test_prep_swap_targets_A_after_board_reorder()
 	await _test_prep_stale_selection_clears_safely()
 	await _test_inventory_equip_targets_A_after_preceding_item_removed()
 	await _test_inventory_stale_pick_clears_safely()
 	print("\n=== ui stable identity: %d passed, %d failed ===\n" % [_passed, _failed])
+	# A0.2.2: the seam is released, so a later suite gets the
+	# production paths.
+	SaveServiceScript.set_meta_store_for_test(null)
 	if _failed > 0:
 		quit(1)
 		return

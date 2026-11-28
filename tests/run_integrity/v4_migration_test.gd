@@ -31,6 +31,12 @@ var _failed: int = 0
 
 
 func _initialize() -> void:
+	# A0.2.2: the suite owns its isolated tree. The leftovers of a
+	# previous execution would make the seed's slot OCCUPIED, and the
+	# run would be refused.
+	DirAccess.make_dir_recursive_absolute(
+		ProjectSettings.globalize_path(ISOLATED_DIR))
+	_clear_isolated_tree()
 	await _test_A_a_v4_dto_migrates_to_v5()
 	await _test_B_the_migration_reports_the_information_loss()
 	await _test_C_the_migrated_checkpoint_is_a_valid_v5()
@@ -42,6 +48,20 @@ func _initialize() -> void:
 	quit(0)
 
 
+## Removes every file of the isolated tree.
+##
+## A0.2.2: the suite owns its tree. The leftovers of a previous
+## execution would make the slot of a seed OCCUPIED, and the run would
+## be refused.
+func _clear_isolated_tree() -> void:
+	var theDir: DirAccess = DirAccess.open(ISOLATED_DIR)
+	if theDir == null:
+		return
+	for theFile in theDir.get_files():
+		DirAccess.remove_absolute(
+			ProjectSettings.globalize_path(ISOLATED_DIR + theFile))
+
+
 ## Builds a v4 DTO for a real domain state.
 func _make_v4_dto() -> Dictionary:
 	var ctrl: Node = RunControllerScript.new()
@@ -50,6 +70,12 @@ func _make_v4_dto() -> Dictionary:
 	await process_frame
 	ctrl.profile = MetaProfileScript.new()
 	ctrl.profile.unlocked_units = [&"warrior", &"archer"] as Array[StringName]
+	# A0.2.2: the seed's slot must be FREE -- the leftovers of
+	# a previous execution would make it OCCUPIED and the run
+	# would be refused. The suite owns its tree.
+	var theFreeRepo_73: Object = 	ctrl.get("save_repository")
+	if theFreeRepo_73 != null:
+		theFreeRepo_73.delete_run(880001)
 	ctrl.start_run(880001)
 	await process_frame
 	ctrl.state.gold = 42

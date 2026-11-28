@@ -203,6 +203,10 @@ func _v5_dto(seed_value: int) -> Dictionary:
 		"schema_version": 5,
 		"game_build": "",
 		"run_id": "run_%d" % seed_value,
+		# A0.2.1: the canonical DTO carries the three additive fields.
+		"run_instance_id": "",
+		"run_status": "active",
+		"pending_txn": {},
 		"seed": seed_value,
 		"round_index": 1,
 		"phase": "prep",
