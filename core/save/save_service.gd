@@ -111,6 +111,22 @@ static func set_meta_store_for_test(theStore: Object) -> void:
 static func save_run(run: RunState) -> bool:
 	if run == null:
 		return false
+	# A0.2.3 / INV-PEND-1: the legacy v1 writer targets the SAME file
+	# as the canonical checkpoint, so it would destroy an unresolved
+	# transaction that lives there.
+	#
+	# The probe is the SLOT's own probe -- the repository that OWNS the
+	# file. It is the same probe the canonical writers use, so the two
+	# paths cannot drift apart: whatever the canonical path refuses to
+	# overwrite, the legacy path refuses to overwrite too.
+	#
+	# The refusal is a CONTROLLED refusal: nothing is written.
+	var thePending: Dictionary = _thePendingOf(int(run.seed))
+	if bool(thePending.get("pending", false)):
+		GameLog.error("save",
+			"the legacy save was refused: the slot holds an unresolved transaction",
+			{"seed": int(run.seed)})
+		return false
 	# A0.2.2: the override is honoured here too. The v1 façade writes
 	# through the legacy `SaveSvc` path, so a test that redirects the
 	# runs tree would otherwise write into the production one.
@@ -210,6 +226,10 @@ static func load_run_v4(seed_value: int) -> RefCounted:
 ## The repository handles the atomic write, the temp verification, the
 ## commit swap and the post-commit validation — the v5 path reuses the
 ## SAME hardened mechanism as the v4 path.
+##
+## A0.2.3 / INV-PEND-1: a slot that holds an UNRESOLVED transaction is
+## not overwritten -- the transaction is the only record of what the
+## MetaProfile still owes.
 static func save_run_v5(seed_value: int, dto: Dictionary) -> RefCounted:
 	return _save_run_v5_with_repository(seed_value, dto, _run_repository())
 
@@ -224,6 +244,10 @@ static func load_run_v5(seed_value: int) -> RefCounted:
 
 
 ## Test-only seam, mirroring the v4 ones.
+##
+## The call passes EXACTLY the arguments the repository declares, so a
+## repository -- or a test double that implements the plain
+## two-argument signature -- keeps working unchanged.
 static func _save_run_v5_with_repository(
 		seed_value: int, dto: Dictionary,
 		repository: RefCounted) -> RefCounted:
@@ -265,12 +289,24 @@ static func has_run(seed_value: int) -> bool:
 	return FileAccess.file_exists(SaveSvc.run_path(seed_value))
 
 
-## Удаляет файл сохранения. Возвращает true если файл был удалён.
-## Removes the run file of a finished run through a repository.
+## The pending transaction of a slot, as the repository sees it.
 ##
-## The production call goes through the production repository; a test
-## injects one over a temporary directory.
-static func _delete_run_with_repository(seed_value: int, repository: Object) -> bool:
+## A0.2.3: the facade owns the PATHS, and the repository owns the FILE
+## FORMAT -- so the probe of the persisted transaction belongs to the
+## repository. The facade only asks.
+static func _thePendingOf(seed_value: int) -> Dictionary:
+	var theRepo: RefCounted = _run_repository()
+	if theRepo == null or not theRepo.has_method("pending_transaction"):
+		return {"pending": false}
+	var theFound: Variant = theRepo.pending_transaction(seed_value)
+	if theFound is Dictionary:
+		return theFound
+	return {"pending": false}
+
+
+## Removes the run file of a finished run through a repository.
+static func _delete_run_with_repository(seed_value: int,
+		repository: Object) -> bool:
 	if repository == null:
 		return false
 	return bool(repository.delete_run(seed_value))
@@ -287,6 +323,11 @@ static func _delete_run_with_repository(seed_value: int, repository: Object) -> 
 ## The one mechanism means the production path and the test path are
 ## the same code: a test can no longer pass while the production
 ## behaves differently.
+## Removes the whole slot of a finished run.
+##
+## A0.2.3 / INV-PEND-1: the slot of an UNRESOLVED transaction is not
+## removed -- the transaction is the only record of what the
+## MetaProfile still owes.
 static func delete_run(seed_value: int) -> bool:
 	if seed_value == 0:
 		return false

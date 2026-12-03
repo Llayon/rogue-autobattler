@@ -22,6 +22,10 @@ const ERROR_BACKUP_CONFLICT: int = 16
 const ERROR_CORRUPT_V4: int = 17
 const ERROR_UNSUPPORTED_SCHEMA: int = 18
 const ERROR_RECOVERY_FAILED: int = 19
+## A0.2.3 / INV-PEND-1: the write was REFUSED because the slot
+## holds an unresolved transaction. The transaction is evidence: it
+## must not be destroyed by an ordinary write.
+const ERROR_PENDING_UNRESOLVED: int = 20
 
 ## One of the OK / ERROR_* constants.
 var status: int = OK
@@ -98,4 +102,5 @@ static func _error_code_name(code: int) -> String:
 		ERROR_CORRUPT_V4: return "corrupt_v4"
 		ERROR_UNSUPPORTED_SCHEMA: return "unsupported_schema"
 		ERROR_RECOVERY_FAILED: return "recovery_failed"
+		ERROR_PENDING_UNRESOLVED: return "pending_unresolved"
 		_: return "unknown"

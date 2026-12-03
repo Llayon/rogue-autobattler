@@ -145,6 +145,10 @@ func save_run(seed_value: int, v4_data: Dictionary) -> RefCounted:
 ## temp write, the temp verification, the atomic commit swap and the
 ## post-commit validation are the same code. Only the shape
 ## validation and the file marker differ.
+##
+## A0.2.3: a slot that holds an UNRESOLVED transaction is not
+## overwritten by a checkpoint that drops the transaction. The
+## transaction is the only record of what the MetaProfile still owes.
 func save_run_v5(seed_value: int, v5_data: Dictionary) -> RefCounted:
 	return _save_canonical(seed_value, v5_data, "v5")
 
@@ -152,6 +156,39 @@ func save_run_v5(seed_value: int, v5_data: Dictionary) -> RefCounted:
 ## The shared atomic save path for both schema versions.
 func _save_canonical(seed_value: int, data: Dictionary, format: String) -> RefCounted:
 	var target: String = _run_path(seed_value)
+	# A0.2.3 / INV-PEND-1: a write must not DESTROY or ALTER an
+	# unresolved transaction.
+	#
+	# The transaction lives IN the checkpoint, so the checkpoint IS the
+	# evidence. A write that carries no transaction -- or a different
+	# one -- over a slot that has one would destroy exactly what the
+	# recovery of A0.2.4 needs to apply.
+	#
+	# The refusal is at the FILE level, so it holds for EVERY caller:
+	# the controller, the service facade and a direct repository call.
+	# The controller's own guard is the first line; this one is the
+	# last.
+	#
+	# The check runs BEFORE `_recover_startup_state`, because the
+	# recovery RENAMES generations: the refusal has to precede every
+	# mutation of the disk, not follow it.
+	#
+	# The probe is FAIL-CLOSED: an unreadable slot is reported as
+	# "pending", because a read failure must never become a permission
+	# to overwrite. A slot whose state cannot be read may well hold a
+	# transaction.
+	var thePending: Dictionary = _theKnownPendingOf(seed_value)
+	if bool(thePending.get("unreadable", false)):
+		# The slot's transaction state is UNKNOWN, so the write is
+		# refused: it would destroy bytes that may carry a transaction.
+		return _error(SaveLoadResultScript.ERROR_PENDING_UNRESOLVED,
+			format, "the slot could not be read: its transaction state is unknown: the write is refused")
+	if bool(thePending.get("pending", false)):
+		# A write that carries THE SAME transaction is allowed: it
+		# preserves the evidence.
+		if not _theIncomingKeepsThePending(thePending, data):
+			return _error(SaveLoadResultScript.ERROR_PENDING_UNRESOLVED,
+				format, "the slot holds an unresolved transaction: the write is refused")
 	var rec: Dictionary = _recover_startup_state(target, seed_value)
 	if not rec.ok:
 		return _error(rec.error_code, "unknown", rec.detail)
@@ -1269,10 +1306,273 @@ func slot_is_occupied(seed_value: int) -> bool:
 	return _ops.exists(path + COMMIT_OLD_SUFFIX)
 
 
+## A0.2.3: the UNRESOLVED transaction of a slot, read from the disk.
+##
+## The probe is READ-ONLY by contract: it never recovers, never
+## renames, never removes and never rewrites a generation. A probe
+## that "fixed" the checkpoint it inspects would destroy the very
+## evidence the guard exists to protect.
+##
+## The GENERATION AUTHORITY decides what is read, and it is the same
+## rule the recovery uses (`_recover_startup_state`):
+##
+##   the target is VALID   -> the target is authoritative and the
+##                            `.commit-old` is STALE (the recovery
+##                            removes it): a transaction in the stale
+##                            generation must NOT block
+##   the target is MISSING -> the `.commit-old` is the RECOVERABLE
+##                            generation: a transaction that survives
+##                            only there is still unresolved
+##   the target is CORRUPT -> the recovery would restore the
+##                            `.commit-old`, so it counts too -- and
+##                            the corrupt target itself is UNKNOWN
+##
+## It reports what the persisted bytes carry:
+##
+##   {"pending": false}          -- the slot carries no transaction
+##   {"pending": true, "txn_id": String, "kind": String,
+##    "target": Dictionary}      -- an unresolved transaction
+##   {"pending": true, "txn_id": "", "kind": "",
+##    "target": {}, "unreadable": true}
+##                                 -- the slot could NOT be read
+##
+## The last shape is the FAIL-CLOSED one: an unreadable slot must
+## never be reported as "no transaction", because that would turn a
+## read failure into a permission to overwrite.
+func pending_transaction(seed_value: int) -> Dictionary:
+	if seed_value == 0:
+		return {"pending": false}
+	var path: String = _run_path(seed_value)
+	var theCommitOld: String = path + COMMIT_OLD_SUFFIX
+	var theTargetExists: bool = _ops.exists(path)
+	var theCommitExists: bool = _ops.exists(theCommitOld)
+	if not theTargetExists:
+		if not theCommitExists:
+			# No slot at all: nothing is unresolved.
+			return {"pending": false}
+		# The target is MISSING: the `.commit-old` is the RECOVERABLE
+		# generation, so it decides.
+		return _read_pending_of(theCommitOld)
+	var theTarget: Dictionary = _read_pending_of(path)
+	if not bool(theTarget.get("unreadable", false)):
+		# The target is READABLE: it is the authoritative generation
+		# and the `.commit-old` is stale (the recovery removes it). A
+		# transaction in the stale generation must NOT block -- that
+		# would freeze a healthy slot forever.
+		return theTarget
+	# The target is UNREADABLE. The gameplay layer is CONSERVATIVE:
+	# every unknown state blocks, whatever the file layer thinks of
+	# it. The gameplay layer decides whether an operation may RUN at
+	# all, and an unknown state must not become a permission.
+	theTarget["pending"] = true
+	# The target is CORRUPT. The recovery would restore the
+	# `.commit-old`, so the commit-old decides -- when it is readable.
+	if not theCommitExists:
+		# No fallback: the state is UNKNOWN, and unknown is not "no
+		# transaction".
+		return theTarget
+	var theCommit: Dictionary = _read_pending_of(theCommitOld)
+	if bool(theCommit.get("unreadable", false)):
+		# Both generations are unreadable: the state is UNKNOWN.
+		return theTarget
+	return theCommit
+
+
+## A0.2.3: the UNRESOLVED transactions of EVERY slot of this repository.
+##
+## A0.2.3 / INV-PEND-2: at most one unfinished meta transaction may
+## exist in the system, so the guard must see the transaction in ANY
+## slot -- not only in the slot of the current run.
+##
+## The scan covers the slots that exist ONLY as a `.commit-old`
+## generation: `list_saved_seeds` sees the target files alone, and a
+## slot without a target is still a slot on the disk.
+##
+## The scan is READ-ONLY: it never recovers and never repairs.
+func pending_transactions() -> Array:
+	var theFound: Array = []
+	for theSeed in list_slot_seeds():
+		var thePending: Dictionary = pending_transaction(theSeed)
+		if bool(thePending.get("pending", false)):
+			thePending["seed"] = theSeed
+			theFound.append(thePending)
+	return theFound
+
+
+## The seeds of every slot that exists on the disk.
+##
+## A0.2.3: `list_saved_seeds` sees the TARGET generation alone
+## (`run_<seed>.tres`). A slot whose target is missing but whose
+## `.commit-old` survives is still a slot -- the recovery would
+## restore it -- so the pending scan needs the seeds of BOTH
+## generations.
+##
+## The temp file and the legacy backup are NOT generations of a slot:
+## the temp is a scratch write and the backup is an immutable v1
+## copy. Neither is authoritative, so neither is counted.
+static func list_slot_seeds_in(runs_dir_path: String) -> Array[int]:
+	var seeds: Array[int] = []
+	var dir: DirAccess = DirAccess.open(runs_dir_path)
+	if dir == null:
+		return seeds
+	for fname in dir.get_files():
+		var theSeed: int = _seed_of_slot_file(fname)
+		if theSeed >= 0 and not seeds.has(theSeed):
+			seeds.append(int(theSeed))
+	seeds.sort()
+	return seeds
+
+
+## The instance method of `list_slot_seeds_in`.
+func list_slot_seeds() -> Array[int]:
+	return list_slot_seeds_in(ProjectSettings.globalize_path(runs_dir))
+
+
+## The seed of a slot file, or -1 when the file is not a slot.
+##
+## The recognised forms:
+##
+##   run_<seed>.tres              -- the target generation
+##   run_<seed>.tres.commit-old   -- the recoverable generation
+##
+## Everything else (the `.tmp`, the legacy `.bak`, a foreign file) is
+## NOT a slot generation.
+static func _seed_of_slot_file(fname: String) -> int:
+	if not fname.begins_with("run_"):
+		return -1
+	var theStem: String = fname.substr(4)
+	if theStem.ends_with(".commit-old"):
+		theStem = theStem.substr(0, theStem.length() - ".commit-old".length())
+	if not theStem.ends_with(".tres"):
+		return -1
+	var theNumber: String = theStem.substr(0, theStem.length() - ".tres".length())
+	if not theNumber.is_valid_int():
+		return -1
+	return int(theNumber)
+
+
+## Reads the pending transaction of ONE generation, without touching it.
+##
+## The classification of the file is the repository's own: the v5
+## marker carries the transaction, the v4 marker and the legacy v1
+## format have no such field, and anything else is a CORRUPT file.
+##
+## The QUIET parser is used on purpose: `JSON.parse_string` PRINTS the
+## parse error to the log, and the corrupt-file scenarios are part of
+## this stage's contract -- a printed engine error would make them
+## look like a failure of the whole run. `JSON.parse` returns the error
+## code instead, so the probe stays silent and its verdict is the only
+## thing it reports.
+func _read_pending_of(path: String) -> Dictionary:
+	if not _ops.exists(path):
+		return {"pending": false}
+	var theBytes: PackedByteArray = _ops.read_bytes(path)
+	if theBytes.is_empty():
+		# A READ FAILURE (or an empty file): the state is UNKNOWN, and
+		# unknown is not "no transaction".
+		#
+		# The empty bytes could be an interrupted write, so the slot is
+		# treated as a CHECKPOINT: it may carry a transaction that the
+		# probe cannot see.
+		return {"pending": true, "txn_id": "", "kind": "", "target": {},
+			"unreadable": true, "checkpoint_like": true}
+	var theText: String = theBytes.get_string_from_utf8()
+	if not theText.begins_with(SCHEMA_MARKER_V5):
+		# The v4 format and the legacy v1 format have no transaction
+		# field at all: they carry none.
+		if theText.begins_with(SCHEMA_MARKER) or theText.begins_with("[gd_resource"):
+			return {"pending": false}
+		# An UNKNOWN format: the file was never a checkpoint (or it is
+		# a foreign file), so it cannot carry a transaction.
+		#
+		# It is still UNREADABLE -- the state is unknown -- but it is
+		# not CHECKPOINT-LIKE, so the file layer does not treat it as
+		# evidence. The D4 contract requires such a slot to stay
+		# removable, and A0.2.2's own lifecycle suite writes exactly
+		# such bytes.
+		return {"pending": true, "txn_id": "", "kind": "", "target": {},
+			"unreadable": true, "checkpoint_like": false}
+	var theNl: int = theText.find("\n")
+	if theNl < 0:
+		return {"pending": true, "txn_id": "", "kind": "", "target": {},
+			"unreadable": true, "checkpoint_like": true}
+	var theBody: String = theText.substr(theNl + 1, theText.length() - (theNl + 1))
+	var theJson: JSON = JSON.new()
+	if theJson.parse(theBody) != OK:
+		# A CORRUPT checkpoint: its state is unknown, and unknown is
+		# not "no transaction". It IS checkpoint-like: the marker is
+		# there, so the bytes may be a TRUNCATED write that carries a
+		# transaction.
+		return {"pending": true, "txn_id": "", "kind": "", "target": {},
+			"unreadable": true, "checkpoint_like": true}
+	var theParsed: Variant = theJson.data
+	if not (theParsed is Dictionary):
+		return {"pending": true, "txn_id": "", "kind": "", "target": {},
+			"unreadable": true, "checkpoint_like": true}
+	var theDto: Dictionary = theParsed
+	var thePendingValue: Variant = theDto.get("pending_txn", {})
+	if not (thePendingValue is Dictionary):
+		# A malformed transaction: it is a DAMAGED pending, and a
+		# damaged pending must not become a permission to overwrite.
+		return {"pending": true, "txn_id": "", "kind": "", "target": {},
+			"unreadable": true, "checkpoint_like": true}
+	var thePending: Dictionary = thePendingValue
+	if thePending.is_empty():
+		return {"pending": false}
+	return {
+		"pending": true,
+		"txn_id": str(thePending.get("txn_id", "")),
+		"kind": str(thePending.get("kind", "")),
+		"target": (thePending.get("target", {}) as Dictionary).duplicate(true),
+		# A0.2.3: the IDENTITY of the checkpoint that carries the
+		# transaction. A write that keeps the transaction must keep the
+		# run it belongs to -- otherwise the evidence would be moved to
+		# another run, and the recovery would apply a transaction that
+		# belongs to a different checkpoint.
+		"checkpoint_seed": int(theDto.get("seed", 0)),
+		"checkpoint_run_instance_id": str(theDto.get("run_instance_id", "")),
+	}
+
+## Removes the whole slot of a run.
+##
+## A0.2.3 / INV-PEND-1: the slot of an UNRESOLVED transaction is NOT
+## removed. The transaction is the only record of what the MetaProfile
+## still owes, so removing the slot would destroy the evidence the
+## recovery of A0.2.4 needs.
+##
+## The removal is a CONTROLLED REFUSAL: nothing is removed and the
+## caller gets `false`.
+##
 func delete_run(seed_value: int) -> bool:
 	if seed_value == 0:
 		return false
 	var path: String = _run_path(seed_value)
+	# The probe is READ-ONLY: it never recovers and never repairs.
+	#
+	# It is FAIL-CLOSED: an unreadable slot may hold a transaction,
+	# so it is not removed either.
+	var thePending: Dictionary = _theKnownPendingOf(seed_value)
+	if bool(thePending.get("unreadable", false)):
+		# The slot's transaction state is UNKNOWN, so the slot is not
+		# removed: the removal would destroy bytes that may carry a
+		# transaction. This is a CONTROLLED refusal: nothing is
+		# removed and the caller gets `false`.
+		return false
+	if bool(thePending.get("pending", false)):
+		# A0.2.4 opens this door -- and it can open it VERIFIABLY.
+		#
+		# The evidence that a transaction was applied lives in the
+		# MetaProfile: `applied_meta_txn_id` records the id of the
+		# transaction the profile already carries. That field does not
+		# exist yet, and A0.2.3 does NOT create it -- so A0.2.3 has NO
+		# safe way to open this door, and it does not pretend to.
+		#
+		# A0.2.2 offered a boolean flag for it. A flag was a BLOCKER:
+		# ANY caller could pass `true` and destroy the evidence of a
+		# transaction that was never applied -- the exact failure the
+		# invariant forbids. The flag is gone, and the door stays shut
+		# until the evidence exists.
+		return false
 	# A0.2.2 / D4: the WHOLE slot is removed, and the TARGET is removed
 	# LAST.
 	#
@@ -1308,6 +1608,211 @@ func delete_run(seed_value: int) -> bool:
 			# The cleanup STOPS here: the target stays.
 			return false
 	return true
+
+
+## The pending transaction of a slot, when it is PROVEN to exist.
+##
+## A0.2.3: the two layers ask DIFFERENT questions, on purpose.
+##
+## The GAMEPLAY layer (`pending_transaction()`) is FAIL-CLOSED: an
+## unreadable slot is reported as "pending", because a read failure
+## must never become a permission to overwrite. That layer decides
+## whether an operation may RUN at all.
+##
+## The FILE layer asks the narrower question: "is there a transaction
+## in this slot that this write or this deletion would DESTROY?". An
+## UNREADABLE slot has no PROVEN transaction, and the repository's own
+## recovery owns such a slot -- so a corrupt checkpoint stays
+## repairable here, exactly as it was before A0.2.3. The gameplay
+## guard still refuses to touch it.
+func _theKnownPendingOf(seed_value: int) -> Dictionary:
+	var thePending: Dictionary = pending_transaction(seed_value)
+	if bool(thePending.get("unreadable", false)):
+		# A0.2.3: the slot's state could NOT be established.
+		#
+		# The file-level question is "is there a transaction in this
+		# slot that this operation would DESTROY?", and an unreadable
+		# slot has NO answer to it. An unknown answer must not become
+		# permission to destroy.
+		#
+		# Two cases make the loss real, not theoretical:
+		#
+		#   - the read FAILED (a transient I/O fault): the bytes on
+		#     the disk are intact and they may carry a valid
+		#     transaction that this probe simply could not see
+		#   - the bytes are TRUNCATED (an interrupted write): the
+		#     transaction was just created and the MetaProfile does
+		#     not carry it yet, so the bytes themselves are the ONLY
+		#     record of what is owed
+		#
+		# A0.2.4 owns the resolution of such a slot. Until then the
+		# file layer refuses to destroy it.
+		#
+		# The state is reported as "no PROVEN transaction, but
+		# UNREADABLE" -- the two branches stay independent: the caller
+		# decides what an unknown state means for its own operation.
+		#
+		# A slot that is NOT checkpoint-like is a FOREIGN file: it was
+		# never a checkpoint, so it cannot carry a transaction. The D4
+		# contract requires such a slot to stay removable, and
+		# A0.2.2's lifecycle suite writes exactly such bytes.
+		if not bool(thePending.get("checkpoint_like", true)):
+			return {"pending": false}
+		return {"pending": false, "txn_id": "", "kind": "", "target": {},
+			"unreadable": true}
+	return thePending
+
+
+## Whether the incoming write PRESERVES the persisted transaction.
+##
+## The evidence survives only when the write carries THE SAME
+## transaction IN THE SAME RUN:
+##
+##   - the same id      -- a different id would SUBSTITUTE it
+##   - the same kind    -- a different kind would CHANGE it
+##   - the same target  -- a different target would RECOMPUTE it
+##   - the same seed    -- a different seed would MOVE it
+##   - the same run instance -- a different instance would MOVE it
+##
+## All of those are forbidden by INV-PEND-1.
+func _theIncomingKeepsThePending(thePending: Dictionary, data: Dictionary) -> bool:
+	var theIncomingValue: Variant = data.get("pending_txn", {})
+	if not (theIncomingValue is Dictionary):
+		return false
+	var theIncoming: Dictionary = theIncomingValue
+	if theIncoming.is_empty():
+		return false
+	if str(theIncoming.get("txn_id", "")) != str(thePending.get("txn_id", "")):
+		return false
+	if str(theIncoming.get("kind", "")) != str(thePending.get("kind", "")):
+		return false
+	if not _theTargetsMatch(thePending.get("target", {}), theIncoming.get("target", {})):
+		return false
+	# The RUN identity. The persisted checkpoint's own seed and run
+	# instance are the authority -- the incoming DTO must agree with
+	# them, so the transaction cannot be carried into another run.
+	var theSeed: int = int(thePending.get("checkpoint_seed", 0))
+	if theSeed != 0 and int(data.get("seed", 0)) != theSeed:
+		return false
+	var theInstance: String = str(thePending.get("checkpoint_run_instance_id", ""))
+	if theInstance != "" and str(data.get("run_instance_id", "")) != theInstance:
+		return false
+	return true
+
+
+## Whether two transaction targets are the SAME target.
+##
+## The numbers are compared with a tolerance, because the persisted
+## target went through a JSON round trip (where an int may come back
+## as a float), and the unit list is compared as a SET, because the
+## order of the unlocked units is not part of the target's meaning.
+func _theTargetsMatch(theLeft: Variant, theRight: Variant) -> bool:
+	if not (theLeft is Dictionary) or not (theRight is Dictionary):
+		return false
+	var theL: Dictionary = theLeft
+	var theR: Dictionary = theRight
+	if theL.size() != theR.size():
+		return false
+	for theKey in theL.keys():
+		if not theR.has(theKey):
+			return false
+		if not _theValuesMatch(theL[theKey], theR[theKey]):
+			return false
+	return true
+
+
+## Whether two values are the SAME value.
+##
+## The comparison is STRICT about the types: the number 4 and the
+## string "4" are NOT the same value. A loose comparison would let a
+## write RE-TYPE the target (int -> string) and pass the check, which
+## is exactly the substitution the invariant forbids.
+##
+## The numbers are compared CANONICALLY -- see `_theNumbersMatch`.
+## The comparison of two NUMBERS.
+##
+## There is NO TOLERANCE. A value that is merely CLOSE to the expected
+## one is a SUBSTITUTION, not a normalization: 7.00005 is not the
+## number 7, and a tolerance would accept it -- and the target's
+## values are what the recovery APPLIES to the MetaProfile, so a
+## substituted value is a corrupted reward.
+##
+## The one normalization that IS legitimate is the JSON round trip:
+## the persisted target went through JSON, where an int may come back
+## as a float (7 -> 7.0). Both forms denote the SAME integral value,
+## so two integral numbers are compared as INTEGERS.
+##
+## A number that is NOT integral (7.5, 7.00005) has no second form:
+## it is compared EXACTLY, and a difference of any size refuses the
+## write.
+func _theNumbersMatch(theLeft: Variant, theRight: Variant) -> bool:
+	if theLeft is int and theRight is int:
+		# Two integers are compared EXACTLY: the int64 values, not
+		# their float projections.
+		return theLeft == theRight
+	var theLeftFloat: float = float(theLeft)
+	var theRightFloat: float = float(theRight)
+	var theLeftIsIntegral: bool = theLeftFloat == floor(theLeftFloat)
+	var theRightIsIntegral: bool = theRightFloat == floor(theRightFloat)
+	if theLeftIsIntegral and theRightIsIntegral:
+		# The JSON round trip turns an int into a float (7 -> 7.0), so
+		# the two forms of the SAME integral value must match. The
+		# comparison is exact, and it stays inside the range where a
+		# float carries every integer.
+		if absf(theLeftFloat) < 9007199254740992.0 \
+				and absf(theRightFloat) < 9007199254740992.0:
+			return int(theLeftFloat) == int(theRightFloat)
+		return theLeftFloat == theRightFloat
+	if theLeftIsIntegral != theRightIsIntegral:
+		# 7 and 7.5 are NOT the same value.
+		return false
+	return theLeftFloat == theRightFloat
+
+
+func _theValuesMatch(theLeft: Variant, theRight: Variant) -> bool:
+	var theLeftIsNumber: bool = theLeft is float or theLeft is int
+	var theRightIsNumber: bool = theRight is float or theRight is int
+	if theLeftIsNumber or theRightIsNumber:
+		if not (theLeftIsNumber and theRightIsNumber):
+			return false
+		return _theNumbersMatch(theLeft, theRight)
+	if theLeft is String or theRight is String:
+		if not (theLeft is String and theRight is String):
+			return false
+		return theLeft == theRight
+	if theLeft is bool or theRight is bool:
+		if not (theLeft is bool and theRight is bool):
+			return false
+		return theLeft == theRight
+	if theLeft is Array and theRight is Array:
+		# The unit list is a SET: the ORDER is not part of the
+		# target's meaning, but the MULTIPLICITY is. ["warrior"] and
+		# ["warrior", "warrior"] are NOT the same target, and neither
+		# is ["warrior"] and ["archer"].
+		#
+		# The elements are matched ONE TO ONE, so a duplicate on one
+		# side cannot be absorbed by the other side's count.
+		var theLeftItems: Array = theLeft
+		var theRightItems: Array = theRight
+		if theLeftItems.size() != theRightItems.size():
+			return false
+		var theUsed: Array = []
+		for theItem in theLeftItems:
+			var theMatched: bool = false
+			for theIndex in range(theRightItems.size()):
+				if theUsed.has(theIndex):
+					continue
+				if _theValuesMatch(theItem, theRightItems[theIndex]):
+					theUsed.append(theIndex)
+					theMatched = true
+					break
+			if not theMatched:
+				return false
+		return true
+	if theLeft is Dictionary and theRight is Dictionary:
+		return _theTargetsMatch(theLeft, theRight)
+	# Different kinds of value: NOT the same value.
+	return false
 
 
 func _read_dict_text(path: String) -> Dictionary:

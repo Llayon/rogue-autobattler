@@ -135,6 +135,27 @@ func _ready() -> void:
 ## Запускает новый ран с заданным seed.
 ## Если seed == 0 — берётся случайный.
 func start_run(seed_value: int = 0) -> void:
+	# A0.2.3 / INV-PEND-2: the unresolved transaction blocks the new
+	# run -- and the check comes FIRST, before the automatic seed
+	# pick.
+	#
+	# The seed pick draws from the gameplay RNG (`Rng.randi_range`),
+	# so a check placed after it would CONSUME one draw even when the
+	# run is refused. A refused operation must change NOTHING: not the
+	# RNG stream, not the instance counter, not the MetaProfile, not
+	# the checkpoint and not the live state.
+	#
+	# The check is GLOBAL and it is READ-ONLY: it reads the disk and
+	# it never recovers, never repairs and never writes.
+	#
+	# A0.2.2: the strict occupied-seed protection stays BELOW the seed
+	# pick -- it needs the concrete seed to look the slot up. Both
+	# refusals are controlled and both change nothing.
+	if _thePendingBlocks():
+		GameLog.warn("run",
+			"start_run: an unresolved pending transaction blocks the new run",
+			{"seed": seed_value})
+		return
 	if seed_value == 0:
 		seed_value = Rng.randi_range(1, 999999)
 	# A0.2.2: the ACTIVE run's slot must be FREE.
@@ -289,6 +310,42 @@ func _reserve_run_instance(seed_value: int) -> bool:
 	return true
 
 
+## A0.2.3: the UNRESOLVED transactions on the disk.
+##
+## A0.2.3 / INV-PEND-1: the pending transaction lives in a CHECKPOINT,
+## so the guard reads the DISK -- the in-memory `state` cannot be the
+## source of truth, because the run that wrote the transaction may be
+## a different one.
+##
+## The probe is read-only: it never recovers and never repairs. The
+## repository owns the file format, so the repository owns the probe.
+func _thePendingTransactions() -> Array:
+	var theRepo: Object = null
+	if save_repository != null:
+		theRepo = save_repository
+	else:
+		theRepo = SaveService._run_repository()
+	if theRepo == null or not theRepo.has_method("pending_transactions"):
+		return []
+	var theFound: Variant = theRepo.pending_transactions()
+	if theFound is Array:
+		return theFound
+	return []
+
+
+## A0.2.3: whether an unresolved transaction blocks the operation.
+##
+## A0.2.3 / INV-PEND-2: at most ONE unfinished meta transaction may
+## exist in the system, so ANY slot with an unresolved transaction
+## blocks a new run and an ordinary write.
+##
+## The policy is FAIL-CLOSED: an unreadable slot is reported by the
+## probe as pending, because a read failure must never become a
+## permission to overwrite.
+func _thePendingBlocks() -> bool:
+	return not _thePendingTransactions().is_empty()
+
+
 ## The allowed phases of every public mutation command.
 ##
 ## RI-09: the matrix is the source of truth, and the guards are derived
@@ -416,6 +473,18 @@ func _command_allowed(command: String) -> bool:
 ## Возвращает купленный UnitDef или null.
 func buy_unit(slot: int) -> Resource:
 	if not _command_allowed("buy_unit"):
+		return null
+	# A0.2.3 / INV-PEND-1: the guard is BEFORE the mutation.
+	#
+	# The purchase spends the gold and creates the unit. If the write
+	# were then refused, the operation would have been applied to the
+	# live state but not to the disk -- and the A0.1 retry would write
+	# it later, long after the transaction was resolved. The purchase
+	# must not be applied at all while the checkpoint cannot be
+	# written.
+	if _thePendingBlocks():
+		GameLog.warn("run",
+			"buy_unit: an unresolved pending transaction blocks the purchase")
 		return null
 	var def: Resource = shop.offer_at(slot)
 	if def == null:
@@ -752,6 +821,13 @@ func get_unit_bonus_stats(board_idx: int) -> Dictionary:
 ## Возвращает true если успешно.
 func buy_item(slot: int) -> bool:
 	if not _command_allowed("buy_item"):
+		return false
+	# A0.2.3 / INV-PEND-1: the same guard as `buy_unit`, before the
+	# mutation: the item and the gold are not spent while the
+	# checkpoint cannot be written.
+	if _thePendingBlocks():
+		GameLog.warn("run",
+			"buy_item: an unresolved pending transaction blocks the purchase")
 		return false
 	var offered: int = merchant_shop.get_offered_count()
 	if slot < 0 or slot >= offered:
@@ -1170,6 +1246,29 @@ func _on_battle_ended() -> void:
 	# controller because the runner is replaced by every new battle.
 	if _battle_outcome_applied:
 		return
+	# A0.2.3 / INV-PEND-1: the battle outcome must not be applied
+	# while an unresolved transaction exists.
+	#
+	# The outcome is a TRANSACTION: the win counter, the gold, the
+	# round advance, the combat drop and the reward offer are applied
+	# to the LIVE state and then written in ONE checkpoint. The write
+	# would be REFUSED by the pending guard, so the live state would
+	# move on while the disk stayed behind -- and the A0.1 retry could
+	# not land it either, because the pending blocks every write.
+	#
+	# The refusal is BEFORE the first mutation: no counter, no gold, no
+	# round, no loot, no offer and no gameplay RNG draw. The battle
+	# runner's phase still moves to APPLIED, so the tick does not call
+	# this again every frame.
+	#
+	# The outcome is DROPPED, not deferred: the disk still holds the
+	# pre-battle checkpoint, so the recovery of A0.2.4 restores a
+	# state in which the battle can be fought again.
+	if _thePendingBlocks():
+		GameLog.error("run",
+			"the battle outcome was refused: an unresolved pending transaction exists")
+		runner.state.phase = BattleStateScript.Phase.APPLIED
+		return
 	runner.state.phase = BattleStateScript.Phase.APPLIED
 	var winner: int = runner.state.winner_team
 	# Clear battle lifetime bridge BEFORE the outcome is applied: the
@@ -1256,6 +1355,25 @@ func _on_battle_ended() -> void:
 
 
 func _end_run(won: bool) -> void:
+	# A0.2.3 / INV-PEND-1: the run end must NOT change the
+	# MetaProfile while an unresolved transaction exists.
+	#
+	# The end of a run awards the meta rewards: the run count, the win
+	# count, the unlock and the souls. The pending transaction's
+	# target holds the ABSOLUTE values the profile must reach, so a
+	# profile that moves on while the transaction is unresolved makes
+	# the transaction's target WRONG -- the recovery of A0.2.4 would
+	# apply the absolute target over a profile that has already
+	# changed, and the run's own reward would be lost.
+	#
+	# The guard is at the ENTRY: nothing is mutated, nothing is
+	# deleted and nothing is written. The normal completion order is
+	# NOT changed -- that belongs to A0.2.5.
+	if _thePendingBlocks():
+		GameLog.error("run",
+			"the run end was refused: an unresolved pending transaction exists",
+			{"seed": int(state.seed) if state != null else 0})
+		return
 	_set_phase(Phase.GAMEOVER)
 	profile.total_runs += 1
 	if won:
@@ -1497,6 +1615,28 @@ func save_now_report() -> RefCounted:
 	if state == null or state.seed == 0:
 		GameLog.warn("run", "save_now: no active state")
 		return RunSaveReportScript.failed(0, 0, "no active state")
+	# A0.2.3 / INV-PEND-1: the pending transaction is EVIDENCE.
+	#
+	# This is the ONLY function that writes a checkpoint, so it is
+	# the enforcement point: a write here would REPLACE the persisted
+	# transaction with a state that has no pending, and the transaction
+	# would be lost -- the rewards it owes would be gone, and the
+	# marker in the MetaProfile could point at an id that no longer
+	# exists on the disk.
+	#
+	# The guard is BEFORE the write and BEFORE the DTO is built, so the
+	# persisted bytes are untouched and no success event is emitted.
+	#
+	# The recovery of A0.2.4 will resolve the transaction. Until then
+	# the write is REFUSED: the alternative -- writing the same
+	# transaction again -- cannot be proven equivalent without the
+	# recovery, and an unproven rewrite is exactly the loss the
+	# invariant forbids.
+	if _thePendingBlocks():
+		GameLog.warn("run",
+			"save_now: an unresolved pending transaction blocks the write")
+		return RunSaveReportScript.failed(state.seed, 0,
+			"an unresolved pending transaction blocks the write")
 	var dto: Dictionary = build_checkpoint_dto()
 	if dto.is_empty():
 		GameLog.error("run", "save_now: the checkpoint DTO is empty")
@@ -1596,6 +1736,21 @@ func _clear_active_run() -> void:
 ## continued past MAX_ROUND.
 func _delete_run_file() -> void:
 	if state == null:
+		return
+	# A0.2.3 / INV-PEND-1: the slot of an UNRESOLVED transaction must
+	# not be deleted. The transaction lives IN the checkpoint: removing
+	# the file would destroy the only record of what the MetaProfile
+	# still owes, and the recovery of A0.2.4 would have nothing to
+	# apply.
+	#
+	# The removal is refused and the slot stays on the disk. The run
+	# itself is over -- the terminal lifecycle of A0.2.5 owns the
+	# cleanup of a finished slot -- but this stage does not change the
+	# order of `_end_run` (D3 is not in scope).
+	if _thePendingBlocks():
+		GameLog.error("run",
+			"the slot of an unresolved pending transaction was not removed",
+			{"seed": state.seed})
 		return
 	var removed: bool = false
 	if save_repository != null:
@@ -1987,6 +2142,22 @@ func _on_node_selected(node_id: int) -> void:
 		GameLog.warn("run", "_on_node_selected: invalid node_id", {"node_id": node_id})
 		return
 	# Применяем переход по графу.
+	# A0.2.3 / INV-PEND-1: the node selection must not be applied
+	# while an unresolved transaction exists.
+	#
+	# The selection CONSUMES the node: `choose_next` advances the map
+	# graph, the encounter id is written into the state and the node id
+	# is appended to the visited list. All of that happens BEFORE the
+	# service effect runs, so a guard inside the effect would leave
+	# the map one node further and the node's effect unapplied.
+	#
+	# The refusal is BEFORE the first mutation: the map does not
+	# advance, the state does not change and no effect runs.
+	if _thePendingBlocks():
+		GameLog.warn("run",
+			"the node selection was refused: an unresolved pending transaction exists",
+			{"node_id": node_id})
+		return
 	if not encounter_map.choose_next(node_id):
 		GameLog.warn("run", "_on_node_selected: choose_next failed", {"node_id": node_id})
 		return
@@ -2024,6 +2195,21 @@ func _on_node_selected(node_id: int) -> void:
 ## покупает через buy_unit). Остальные эффекты возвращают в MAP для следующего выбора.
 func _apply_service_effect(node) -> void:
 	if phase != Phase.MAP:
+		return
+	# A0.2.3 / INV-PEND-1: the service effect must not run while an
+	# unresolved transaction exists.
+	#
+	# The TREASURE effect grants an unlock -- a MetaProfile mutation --
+	# and the effect's own save would then be REFUSED by the guard,
+	# so the grant would be applied to the live profile but never to
+	# the disk, and the transaction's absolute target would already be
+	# wrong.
+	#
+	# The guard is at the ENTRY, before the effect and before any
+	# mutation of the run state.
+	if _thePendingBlocks():
+		GameLog.warn("run",
+			"the service effect was refused: an unresolved pending transaction exists")
 		return
 	var kind: int = node.type
 	var stay_in_current_phase: bool = false
