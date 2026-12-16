@@ -237,3 +237,21 @@ jobs:
 
       - name: Audit the legacy test reachability
         run: python tools/audit_run_tests_reachability.py
+
+      # The audit above is only as trustworthy as its own tests. It
+      # reported 82 DEAD functions in tests/run_tests.gd while every one
+      # of those tests RAN: the legacy suite calls its coroutine tests
+      # as `await _test_name()`, and the audit matched only a plain
+      # call. A false positive that fails CI on a green branch.
+      #
+      # These self-tests prove BOTH halves: that an awaited call counts
+      # as a call, and that the audit still REFUSES a genuinely
+      # unreachable test. Without them, a future edit that widened the
+      # pattern too far would make the audit blind -- it would report
+      # everything as reachable and never fail again.
+      #
+      # It is deliberately NOT optional: no condition, no error
+      # tolerance and no shell escape. The step's failure must fail the
+      # job.
+      - name: Check the legacy reachability audit self-tests
+        run: python tests/ci/legacy_reachability_audit_test.py

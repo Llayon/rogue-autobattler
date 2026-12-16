@@ -21,7 +21,16 @@ import sys
 DEFAULT = os.path.join("tests", "run_tests.gd")
 FUNC_DEF = re.compile(r"^func\s+(_test_[A-Za-z0-9_]+)\s*\(", re.MULTILINE)
 # A call looks like an indented `_test_name()` on its own line.
-FUNC_CALL = re.compile(r"^\s+(_test_[A-Za-z0-9_]+)\s*\(", re.MULTILINE)
+#
+# The call may be AWAITED: `await _test_name()` invokes the test just as
+# a plain call does, and it is exactly how the legacy suite calls its
+# 82 coroutine tests. The audit counted only the plain calls, so it
+# reported those 82 as DEAD even though every one of them runs -- a
+# FALSE POSITIVE that fails CI on a branch whose tests are all green.
+#
+# The optional `await` is matched as a WHOLE WORD with the trailing
+# whitespace, so a call cannot be hidden inside a longer identifier.
+FUNC_CALL = re.compile(r"^[ \t]+(?:await[ \t]+)?(_test_[A-Za-z0-9_]+)[ \t]*\(", re.MULTILINE)
 
 
 def main(argv):

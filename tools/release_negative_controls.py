@@ -3941,6 +3941,7 @@ MANDATORY_TEST_STEPS = (
     "Verify the release harness from outside",
     "Audit the standalone harness exit contract",
     "Audit the legacy test reachability",
+    "Check the legacy reachability audit self-tests",
     "Save and Battle Migration",
 )
 
