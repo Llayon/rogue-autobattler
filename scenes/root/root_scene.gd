@@ -8,6 +8,7 @@ extends Control
 
 const MainMenuScript = preload("res://scenes/main_menu/main_menu.gd")
 const RunLaunchRequestScript = preload("res://core/progression/run_launch_request.gd")
+const SaveServiceScript = preload("res://core/save/save_service.gd")
 
 var _main_menu: Control = null
 var _battle_scene: Control = null
@@ -22,6 +23,10 @@ func _ready() -> void:
 func _build_main_menu() -> void:
     _main_menu = MainMenuScript.new()
     _main_menu.name = "MainMenu"
+    # A0.2.4: the recovery is injected BEFORE the menu enters the
+    # tree: the menu settles the unfinished transactions before it
+    # reads the profile.
+    _main_menu.set_recovery_callable(Callable(self, "_theRecoveryCall"))
     add_child(_main_menu)
     _main_menu.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
     _main_menu.run_requested.connect(show_battle_scene)
@@ -83,3 +88,13 @@ func get_battle_scene() -> Control:
 
 func get_main_menu() -> Control:
     return _main_menu
+
+
+## A0.2.4: the startup recovery.
+##
+## The recovery settles the unfinished transactions BEFORE the menu
+## reads the profile. The injection is EXPLICIT: the menu never
+## reaches for the production storage by itself, so a headless test
+## that builds the menu on its own cannot touch the production saves.
+func _theRecoveryCall() -> Dictionary:
+    return SaveServiceScript.recover_pending_transactions()

@@ -12,6 +12,8 @@ class_name SaveService extends RefCounted
 const RunSaveRepositoryScript = preload(
 	"res://core/save/run_save_repository.gd")
 const MetaStoreScript = preload("res://core/save/meta_store.gd")
+const RunTransactionRecoveryScript = preload(
+	"res://core/save/run_transaction_recovery.gd")
 
 
 # --------------------------------------------------------------------
@@ -360,3 +362,37 @@ static func list_runs() -> Array[int]:
 	if _repository_override != null:
 		return _repository_override.list_saved_seeds()
 	return RunSaveRepositoryScript.list_saved_seeds_in(SaveSvc.RUNS_DIR)
+
+
+## A0.2.4: the RECOVERY facade.
+##
+## The recovery is a STARTUP step: it settles the unfinished
+## transactions BEFORE the menu reads the profile, so the menu shows a
+## profile whose rewards are already there.
+##
+## The seams are the SAME ones the rest of the service uses: a test
+## that redirects the runs tree or the meta store gets an isolated
+## recovery, and the production path touches the production saves.
+##
+## The result is the structured one of the component: the state, the
+## transaction, and the slots that must not be continued.
+static func recover_pending_transactions() -> Dictionary:
+	var theRecovery: Object = RunTransactionRecoveryScript.new(
+		_run_repository(), _meta_store())
+	if theRecovery == null or not theRecovery.has_method("recover"):
+		return {
+			"state": "not_configured",
+			"ok": false,
+			"rewards_applied": false,
+			"already_applied": false,
+			"cleanup_completed": false,
+			"cleanup_pending": false,
+			"txn_id": "",
+			"kind": "",
+			"seed": 0,
+			"run_instance_id": "",
+			"unsafe_seeds": [] as Array,
+			"reason": "the recovery component is missing",
+			"profile": null,
+		}
+	return theRecovery.recover()

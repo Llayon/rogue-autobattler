@@ -225,6 +225,19 @@ func _test_a_meta_failure_does_not_start_the_run() -> void:
 	# No checkpoint was written for that seed.
 	_check(_theSlotDto(770002).is_empty(),
 		"no checkpoint was written when the reservation failed")
+	# A0.2.4 / NC-A6: the IN-MEMORY counter must be rolled back too.
+	#
+	# The reservation increments the counter in memory FIRST and writes
+	# the new value. When the write fails, the profile in memory must be
+	# restored: a failed reservation has to leave NO trace, otherwise the
+	# next reservation counts on a counter that was never durable and the
+	# instance ids skip a number for ever.
+	var theProfile: Object = theCtrl.get("profile")
+	# The check is NOT inside a guard: a skipped check would make
+	# the NC-A6 control vacuous.
+	_check(theProfile != null and int(theProfile.run_instance_seq) == 0,
+		"the in-memory counter was rolled back when the write failed",
+		"the in-memory counter: %d" % (0 if theProfile == null else int(theProfile.run_instance_seq)))
 	# And the existing runtime was not touched: the controller's state
 	# is unchanged (no gold was spent, no run was created).
 	if theGoldBefore >= 0 and theStateAfter != null:

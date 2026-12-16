@@ -36,6 +36,24 @@ const SAVE_VERSION: int = 1
 # reserved BEFORE the first checkpoint of the new run.
 @export var run_instance_seq: int = 0
 
+# A0.2.4: the durable marker of the LAST APPLIED meta transaction.
+#
+# The marker is the `txn_id` of the transaction whose meta part this
+# profile already carries. It is what makes the application
+# EXACTLY-ONCE: a transaction whose id equals the marker has already
+# been applied, so a second application is refused instead of paying
+# the reward twice.
+#
+# An EMPTY marker means "no known applied meta transaction". It is
+# also the state of every profile written before A0.2.4: the field
+# did not exist then, and the loader keeps the script's default for a
+# property the file does not carry.
+#
+# The marker is written in the SAME atomic MetaStore write as the
+# absolute target values, so the marker and the rewards can never be
+# separated on the disk.
+@export var applied_meta_txn_id: String = ""
+
 # Настройки.
 @export var battle_speed: float = 1.0   # 1.0 / 2.0 / 4.0
 @export var show_damage_numbers: bool = true
@@ -53,6 +71,7 @@ func to_dict() -> Dictionary:
 		"soul_currency": soul_currency,
 		"current_run_seed": current_run_seed,
 		"run_instance_seq": run_instance_seq,
+		"applied_meta_txn_id": applied_meta_txn_id,
 		"battle_speed": battle_speed,
 		"show_damage_numbers": show_damage_numbers,
 	}

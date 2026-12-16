@@ -155,7 +155,6 @@ func save_run_v5(seed_value: int, v5_data: Dictionary) -> RefCounted:
 
 ## The shared atomic save path for both schema versions.
 func _save_canonical(seed_value: int, data: Dictionary, format: String) -> RefCounted:
-	var target: String = _run_path(seed_value)
 	# A0.2.3 / INV-PEND-1: a write must not DESTROY or ALTER an
 	# unresolved transaction.
 	#
@@ -189,6 +188,17 @@ func _save_canonical(seed_value: int, data: Dictionary, format: String) -> RefCo
 		if not _theIncomingKeepsThePending(thePending, data):
 			return _error(SaveLoadResultScript.ERROR_PENDING_UNRESOLVED,
 				format, "the slot holds an unresolved transaction: the write is refused")
+	return _the_atomic_write(seed_value, data, format)
+
+
+## A0.2.4: the ATOMIC write, shared by the ordinary save and by the
+## verified finalization.
+##
+## The pending guard lives in `_save_canonical` and NOT here: the guard
+## is about the CALLER's write, while the verified finalization has its
+## own -- and stronger -- proof (the durable marker).
+func _the_atomic_write(seed_value: int, data: Dictionary, format: String) -> RefCounted:
+	var target: String = _run_path(seed_value)
 	var rec: Dictionary = _recover_startup_state(target, seed_value)
 	if not rec.ok:
 		return _error(rec.error_code, "unknown", rec.detail)
@@ -641,7 +651,7 @@ func _detect_format(text: PackedByteArray) -> Dictionary:
 func _detect_canonical(s: String, marker: String, format: String) -> Dictionary:
 	var nl: int = s.find("\n")
 	var body: String = s.substr(nl + 1, s.length() - (nl + 1))
-	var parsed: Variant = JSON.parse_string(body)
+	var parsed: Variant = _the_parse_quiet(body)
 	if not (parsed is Dictionary):
 		return {"format": "corrupt_" + format, "reason": "bad_json"}
 	if not parsed.has("schema_version"):
@@ -977,6 +987,24 @@ func _recover_startup_state(target: String, expected_seed: int) -> Dictionary:
 	return {"ok": true}
 
 
+## The QUIET JSON parse.
+##
+## `JSON.parse_string` PRINTS the parse error to the log. A corrupt
+## checkpoint is a CONTROLLED refusal in this stage, not a crash, so the
+## engine's error line would make a handled refusal look like a failure
+## of the whole run -- and it fails every strict suite runner that
+## treats an unexpected `ERROR:` line as a suite failure.
+##
+## The error code is returned instead and the CALLER decides: `null`
+## means "not parseable", and every caller of this helper treats that
+## as a refusal. The verdict is the only thing that is reported.
+func _the_parse_quiet(p_body: String) -> Variant:
+	var theJson: JSON = JSON.new()
+	if theJson.parse(p_body) != OK:
+		return null
+	return theJson.data
+
+
 func _is_valid_recoverable_run(path: String, expected_seed: int) -> Dictionary:
 	var bytes: PackedByteArray = _ops.read_bytes(path)
 	if bytes.is_empty():
@@ -985,7 +1013,7 @@ func _is_valid_recoverable_run(path: String, expected_seed: int) -> Dictionary:
 	# v4 path: run the strict gate. Recoverable means the file is
 	# genuinely usable for the slot, not just shape-recognisable.
 	if s.begins_with(SCHEMA_MARKER_V5):
-		var parsed_v5: Variant = JSON.parse_string(
+		var parsed_v5: Variant = _the_parse_quiet(
 			s.substr(SCHEMA_MARKER_V5.length() + 1))
 		if not (parsed_v5 is Dictionary):
 			return {"valid": false, "reason": "corrupt_v5"}
@@ -994,7 +1022,7 @@ func _is_valid_recoverable_run(path: String, expected_seed: int) -> Dictionary:
 			return {"valid": false, "reason": "strict_validation_failed"}
 		return {"valid": true, "format": "v5"}
 	if s.begins_with(SCHEMA_MARKER):
-		var parsed_v: Variant = JSON.parse_string(
+		var parsed_v: Variant = _the_parse_quiet(
 			s.substr(SCHEMA_MARKER.length() + 1))
 		if not (parsed_v is Dictionary):
 			return {"valid": false, "reason": "corrupt_v4"}
@@ -1167,7 +1195,7 @@ func _post_commit_validate(target: String, expected_seed: int) -> bool:
 		return false
 	var s: String = bytes.get_string_from_utf8()
 	if s.begins_with(SCHEMA_MARKER_V5):
-		var parsed_v5: Variant = JSON.parse_string(
+		var parsed_v5: Variant = _the_parse_quiet(
 			s.substr(SCHEMA_MARKER_V5.length() + 1))
 		if not (parsed_v5 is Dictionary):
 			return false
@@ -1175,7 +1203,7 @@ func _post_commit_validate(target: String, expected_seed: int) -> bool:
 		return bool(gate_v5.get("valid", false))
 	if not s.begins_with(SCHEMA_MARKER):
 		return false
-	var parsed: Variant = JSON.parse_string(
+	var parsed: Variant = _the_parse_quiet(
 		s.substr(SCHEMA_MARKER.length() + 1))
 	if not (parsed is Dictionary):
 		return false
@@ -1201,7 +1229,7 @@ func _verify_temp(temp: String, expected_bytes: PackedByteArray) -> bool:
 		return false
 	var nl: int = s.find("\n")
 	var body: String = s.substr(nl + 1, s.length() - (nl + 1))
-	var parsed: Variant = JSON.parse_string(body)
+	var parsed: Variant = _the_parse_quiet(body)
 	return parsed is Dictionary
 
 
@@ -1533,6 +1561,264 @@ func _read_pending_of(path: String) -> Dictionary:
 		"checkpoint_run_instance_id": str(theDto.get("run_instance_id", "")),
 	}
 
+## A0.2.4: the reader of the DURABLE transaction marker.
+##
+## The marker lives in the MetaProfile, which the MetaStore owns. The
+## repository depends on no other layer, so the reader is INJECTED --
+## exactly like the file-operations seam.
+##
+## The reader's contract is ONE method:
+##
+##     read_applied_txn_id() -> String
+##
+## It must answer with the marker as it is ON THE DISK. The repository
+## asks it at the LAST moment before it removes a transaction, so a
+## marker that was written after the check cannot be ignored.
+##
+## WITHOUT the reader the finalization is REFUSED: the removal of a
+## transaction must never be possible on the word of the caller.
+##
+## The reader is held STRONGLY, and that is safe because the reader is
+## a LEAF: it holds the MetaStore and nothing else. The chain is
+##
+##     Recovery -> Repository -> MarkerReader -> MetaStore
+##
+## and no link points back, so no cycle can form. A WEAK reference
+## would be the wrong direction here: the reader is the PROOF of the
+## cleanup, and a weak reference makes the proof disappear together
+## with the recovery that happened to install it. The repository would
+## then refuse every cleanup of a recovery it does not own -- a silent
+## failure that looks like a corrupted profile.
+var _marker_reader: Object = null
+
+
+## A0.2.4: sets the reader of the durable transaction marker.
+##
+## The reader MUST NOT reference the repository or the recovery
+## component: a strong reference in that direction would close a
+## reference cycle, and a cycle of RefCounted objects is never
+## collected.
+func set_marker_reader(the_reader: Object) -> void:
+	_marker_reader = the_reader
+
+
+## A0.2.4: the durable marker, as the reader reports it.
+##
+## An absent reader means "no proof" -> an empty marker -> every
+## finalization is refused.
+func _the_durable_marker() -> String:
+	if _marker_reader == null:
+		return ""
+	if not is_instance_valid(_marker_reader):
+		return ""
+	if not _marker_reader.has_method("read_applied_txn_id"):
+		return ""
+	return str(_marker_reader.read_applied_txn_id())
+
+
+## A0.2.4: the AUTHORITATIVE state of a slot. READ ONLY.
+##
+## The generation authority is the rule of the pending probe: the
+## TARGET when it is readable, the `.commit-old` when the target is
+## missing or unreadable. Nothing is renamed, recovered, removed or
+## written -- a state that is inspected must survive the inspection.
+##
+## The result:
+##
+##   ok              -- the slot was read
+##   generation      -- "target" | "commit-old"
+##   dto             -- the normalized v5 DTO ({} for a legacy slot)
+##   pending         -- the DTO's pending transaction
+##   unreadable      -- the slot could not be read at all
+##   checkpoint_like -- the bytes are a checkpoint, not a foreign file
+##   digest          -- the SHA-256 of the authoritative bytes
+##   error           -- why the slot could not be read
+func slot_state(p_seed: int) -> Dictionary:
+	var theResult: Dictionary = {
+		"ok": false,
+		"generation": "",
+		"dto": {},
+		"pending": {},
+		"unreadable": false,
+		"checkpoint_like": true,
+		"digest": "",
+		"error": "",
+	}
+	if p_seed == 0:
+		theResult["error"] = "the seed is zero"
+		return theResult
+	var thePath: String = _run_path(p_seed)
+	var theCommitOld: String = thePath + COMMIT_OLD_SUFFIX
+	var theAuthoritative: String = ""
+	if _ops.exists(thePath):
+		if not bool(_read_pending_of(thePath).get("unreadable", false)):
+			theAuthoritative = thePath
+		elif _ops.exists(theCommitOld) and not bool(
+				_read_pending_of(theCommitOld).get("unreadable", false)):
+			# The target is unreadable and the previous generation is
+			# readable: the previous generation decides, exactly as the
+			# pending probe decides.
+			theAuthoritative = theCommitOld
+		else:
+			theResult["unreadable"] = true
+			theResult["checkpoint_like"] = bool(
+				_read_pending_of(thePath).get("checkpoint_like", true))
+			theResult["error"] = "the slot could not be read"
+			return theResult
+	elif _ops.exists(theCommitOld):
+		theAuthoritative = theCommitOld
+	else:
+		theResult["error"] = "the slot does not exist"
+		return theResult
+	var theBytes: PackedByteArray = _ops.read_bytes(theAuthoritative)
+	if theBytes.is_empty():
+		theResult["unreadable"] = true
+		theResult["error"] = "the authoritative generation could not be read"
+		return theResult
+	theResult["digest"] = _ops.sha256(theAuthoritative)
+	theResult["generation"] = "target" if theAuthoritative == thePath else "commit-old"
+	var theText: String = theBytes.get_string_from_utf8()
+	if not theText.begins_with(SCHEMA_MARKER_V5):
+		# A v4 or a legacy generation: it carries no transaction, and
+		# the recovery has nothing to do with it.
+		theResult["ok"] = true
+		return theResult
+	var theNl: int = theText.find("\n")
+	if theNl < 0:
+		theResult["unreadable"] = true
+		theResult["error"] = "the checkpoint has no body"
+		return theResult
+	var theJson: JSON = JSON.new()
+	if theJson.parse(theText.substr(theNl + 1)) != OK:
+		theResult["unreadable"] = true
+		theResult["error"] = "the checkpoint could not be parsed"
+		return theResult
+	var theParsed: Variant = theJson.data
+	if not (theParsed is Dictionary):
+		theResult["unreadable"] = true
+		theResult["error"] = "the checkpoint is not an object"
+		return theResult
+	var theNormalized: Dictionary = _normalize_wire_v5(theParsed)
+	if theNormalized.is_empty():
+		theResult["unreadable"] = true
+		theResult["error"] = "the checkpoint could not be normalized"
+		return theResult
+	var theShape: Dictionary = SaveSchemaV5Script.validate_shape(theNormalized)
+	if not bool(theShape.get("success", false)):
+		theResult["unreadable"] = true
+		theResult["error"] = "the checkpoint failed the shape gate"
+		return theResult
+	# The SEMANTIC gate is deliberately NOT run here. The semantic
+	# gate judges the GAMEPLAY state of a checkpoint; the recovery
+	# must be able to read the EVIDENCE of an owed transaction even
+	# when the gameplay state around it is broken. The cleanup write
+	# runs the semantic gate itself, so a broken checkpoint stays
+	# pending instead of being silently rewritten.
+	theResult["dto"] = theNormalized
+	theResult["pending"] = theNormalized.get("pending_txn", {})
+	theResult["ok"] = true
+	return theResult
+
+
+## A0.2.4: the VERIFIED finalization of a resolved transaction.
+##
+## This is NOT a bypass and NOT a flag. The ordinary `delete_run` and
+## the ordinary writers keep refusing a slot that holds an unresolved
+## transaction -- INV-PEND-1 is untouched.
+##
+## The caller states WHICH transaction it believes is resolved. The
+## repository PROVES it, from the durable state itself:
+##
+##   1. the authoritative generation carries a pending transaction,
+##   2. that transaction is the one the caller named -- the same id,
+##      the same run instance, and the id belongs to that instance,
+##   3. the DURABLE MetaProfile carries that very id as its marker
+##      (the marker is READ through the reader seam, never handed in),
+##   4. the authoritative bytes did not change between the inspection
+##      and the destructive operation (the digest pins them), and
+##   5. the durable marker did not change either.
+##
+## Only then the cleanup happens:
+##
+##   - an ACTIVE slot keeps its checkpoint: only the transaction
+##     leaves it, and the gameplay state is written back untouched;
+##   - a TERMINAL slot is recovery-only, so the whole slot is
+##     removed -- the previous generation FIRST, so the removal can
+##     never resurrect it.
+##
+## A refusal destroys nothing and leaves the transaction owed.
+func finalize_resolved_pending(p_seed: int, p_txn_id: String,
+		p_run_instance_id: String, p_target: Dictionary) -> RefCounted:
+	if p_seed == 0:
+		return _error(SaveLoadResultScript.ERROR_PENDING_UNRESOLVED,
+			"unknown", "the seed is zero")
+	if p_txn_id == "":
+		return _error(SaveLoadResultScript.ERROR_PENDING_UNRESOLVED,
+			"unknown", "the transaction id is empty")
+	if p_run_instance_id == "":
+		return _error(SaveLoadResultScript.ERROR_PENDING_UNRESOLVED,
+			"unknown", "the run instance is empty")
+	var theState: Dictionary = slot_state(p_seed)
+	if not bool(theState.get("ok", false)):
+		return _error(SaveLoadResultScript.ERROR_PENDING_UNRESOLVED,
+			"unknown", "the slot could not be read: %s" % str(theState.get("error", "")))
+	var theDto: Dictionary = theState.get("dto", {})
+	var thePending: Dictionary = theState.get("pending", {})
+	if thePending.is_empty():
+		return _error(SaveLoadResultScript.ERROR_PENDING_UNRESOLVED,
+			"unknown", "the slot carries no transaction")
+	if str(thePending.get("txn_id", "")) != p_txn_id:
+		return _error(SaveLoadResultScript.ERROR_PENDING_UNRESOLVED,
+			"unknown", "the slot carries another transaction")
+	if str(theDto.get("run_instance_id", "")) != p_run_instance_id:
+		return _error(SaveLoadResultScript.ERROR_PENDING_UNRESOLVED,
+			"unknown", "the transaction belongs to another run instance")
+	if not p_txn_id.begins_with(p_run_instance_id + ":"):
+		return _error(SaveLoadResultScript.ERROR_PENDING_UNRESOLVED,
+			"unknown", "the transaction id does not belong to the run instance")
+	# The TARGET must be the one that was applied. A substituted target
+	# would let the cleanup drop a transaction whose rewards were never
+	# paid: the marker proves that the id was applied, not that THESE
+	# rewards were.
+	#
+	# The caller cannot use this to make a cleanup SUCCEED: a target
+	# that does not match the disk is a REFUSAL. The check only ever
+	# makes the operation stricter.
+	if not _theTargetMatches(thePending.get("target", null), p_target):
+		return _error(SaveLoadResultScript.ERROR_PENDING_UNRESOLVED,
+			"unknown", "the target of the slot is not the target that was applied")
+	# The DURABLE marker must name this very transaction.
+	if not _the_marker_matches(p_txn_id):
+		return _error(SaveLoadResultScript.ERROR_PENDING_UNRESOLVED,
+			"unknown", "the durable profile does not carry the marker of this transaction")
+	# TOCTOU: the checkpoint and the profile are re-read immediately
+	# before the destructive operation.
+	var theCheck: Dictionary = slot_state(p_seed)
+	if str(theCheck.get("digest", "")) != str(theState.get("digest", "")):
+		return _error(SaveLoadResultScript.ERROR_PENDING_UNRESOLVED,
+			"unknown", "the checkpoint changed during the finalization")
+	if not _the_marker_matches(p_txn_id):
+		return _error(SaveLoadResultScript.ERROR_PENDING_UNRESOLVED,
+			"unknown", "the durable profile changed during the finalization")
+	var theStatus: String = str(theDto.get("run_status",
+		SaveSchemaV5Script.DEFAULT_RUN_STATUS))
+	if theStatus == SaveSchemaV5Script.RUN_STATUS_FINISHED:
+		# A TERMINAL slot: the whole slot goes, and the previous
+		# generation goes FIRST -- the recovery restores the
+		# `.commit-old` only when the target is MISSING, so removing
+		# the target last means a removal can never resurrect it.
+		if not _the_remove_slot_generations(_run_path(p_seed)):
+			return _error(SaveLoadResultScript.ERROR_IO, "unknown",
+				"the terminal slot could not be removed: the cleanup repeats")
+		return SaveLoadResultScript.ok()
+	# An ACTIVE slot: the transaction leaves it, the gameplay state
+	# stays. The write goes through the ATOMIC path, so a crash cannot
+	# leave a half-written checkpoint.
+	var theCleaned: Dictionary = theDto.duplicate(true)
+	theCleaned["pending_txn"] = SaveSchemaV5Script.default_pending_txn()
+	return _the_atomic_write(p_seed, theCleaned, "v5")
+
+
 ## Removes the whole slot of a run.
 ##
 ## A0.2.3 / INV-PEND-1: the slot of an UNRESOLVED transaction is NOT
@@ -1600,8 +1886,75 @@ func delete_run(seed_value: int) -> bool:
 	#
 	# Nothing is declared deleted while a generation remains: the
 	# caller gets `false` and the retry finishes the job.
-	for candidate in [path + BACKUP_SUFFIX, path + TEMP_SUFFIX,
-			path + COMMIT_OLD_SUFFIX, path]:
+	return _the_remove_slot_generations(path)
+
+
+## A0.2.4: whether the target on the disk is the target that was
+## applied.
+##
+## The numeric fields are compared as INTEGERS: the wire carries them
+## as floats, and an approximate comparison of a currency is not a
+## proof. The unlocks are compared as a SET: the order in the list
+## carries no meaning.
+func _theTargetMatches(theDiskTarget: Variant, theExpected: Dictionary) -> bool:
+	if not (theDiskTarget is Dictionary):
+		return false
+	var theOnDisk: Dictionary = theDiskTarget
+	for theKey in ["total_runs", "total_wins", "best_round", "soul_currency"]:
+		if not theOnDisk.has(theKey):
+			continue
+		if not theExpected.has(theKey):
+			return false
+		var theDiskValue: Variant = theOnDisk[theKey]
+		if not (theDiskValue is int):
+			return false
+		if int(theDiskValue) != int(theExpected[theKey]):
+			return false
+	var theDiskUnits: Variant = theOnDisk.get("unlocked_units", [])
+	var theExpectedUnits: Variant = theExpected.get("unlocked_units", [])
+	if (theDiskUnits is Array) != (theExpectedUnits is Array):
+		return false
+	if theDiskUnits is Array and theExpectedUnits is Array:
+		var theDiskSet: Array = []
+		for theUnit in theDiskUnits:
+			if not theDiskSet.has(str(theUnit)):
+				theDiskSet.append(str(theUnit))
+		var theExpectedSet: Array = []
+		for theUnit in theExpectedUnits:
+			if not theExpectedSet.has(str(theUnit)):
+				theExpectedSet.append(str(theUnit))
+		if theDiskSet.size() != theExpectedSet.size():
+			return false
+		for theUnit in theDiskSet:
+			if not theExpectedSet.has(theUnit):
+				return false
+	return true
+
+
+## A0.2.4: whether the DURABLE marker names the transaction.
+##
+## The decision lives in ONE place, and BOTH checks of the
+## finalization ask it: the check before the destructive operation and
+## the check after the re-read. Two decisions would be two chances to
+## disagree, and the marker is the ONE proof the cleanup needs.
+func _the_marker_matches(p_txn_id: String) -> bool:
+	return _the_durable_marker() == p_txn_id
+
+
+## A0.2.4: the removal of every generation of a slot, in the safe
+## order.
+##
+## The previous generation goes BEFORE the target: the recovery
+## restores the `.commit-old` only when the target is MISSING, so a
+## removal that stops halfway leaves the target in place and can never
+## resurrect the slot that was removed.
+##
+## The removal STOPS at the first failure and destroys nothing else:
+## a failed removal is a controlled refusal and the retry finishes the
+## job.
+func _the_remove_slot_generations(p_path: String) -> bool:
+	for candidate in [p_path + BACKUP_SUFFIX, p_path + TEMP_SUFFIX,
+			p_path + COMMIT_OLD_SUFFIX, p_path]:
 		if not _ops.exists(candidate):
 			continue
 		if not _ops.remove(candidate):
@@ -1831,7 +2184,7 @@ func _read_dict_text(path: String) -> Dictionary:
 	var body: String = text.substr(nl + 1, text.length() - (nl + 1))
 	if body.strip_edges() == "":
 		return {}
-	var parsed: Variant = JSON.parse_string(body)
+	var parsed: Variant = _the_parse_quiet(body)
 	if not (parsed is Dictionary):
 		return {}
 	return parsed

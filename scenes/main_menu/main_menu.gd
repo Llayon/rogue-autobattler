@@ -44,6 +44,25 @@ var _meta_reader: Object = null
 ## recovered. The menu must not present it as a default profile and
 ## must not write over it: the data is still on the disk.
 var _meta_profile_damaged: bool = false
+## A0.2.4: the RECOVERY seam of the startup.
+##
+## The recovery must settle the unfinished transactions BEFORE the
+## profile is read, so the menu never shows a profile whose rewards
+## are still owed.
+##
+## The seam is EXPLICIT: the menu does NOT reach for the production
+## storage by itself. The production composition root (RootScene)
+## injects the callable; a headless test injects its own or none.
+## Without the seam the recovery does NOT run -- a test that builds
+## the menu by itself must never touch the production saves.
+var _recovery_callable: Callable = Callable()
+## The result of the last recovery. Empty when the recovery did not
+## run at all.
+var _recovery_result: Dictionary = {}
+## The slots that must NOT be continued: a slot with an unsettled
+## transaction is not a run the player may return to.
+var _recovery_unsafe_seeds: Array[int] = [] as Array[int]
+
 ## R-04: the seed the Continue button would restore, and whether the
 ## choice needs the player.
 var _continue_seed_value: int = 0
@@ -61,6 +80,11 @@ var _layout: ResponsiveUILayoutScript = null
 var _ui_root: Control = null
 
 func _ready() -> void:
+    # A0.2.4: the startup recovery settles the unfinished transactions
+    # BEFORE the profile is read: the menu must show a profile whose
+    # rewards are already there, and a slot that still owes a
+    # transaction must not be offered as a continuation.
+    self._run_recovery()
     # A0.1 / D1: the load has THREE outcomes. A damaged profile is
     # NOT a default one: `_load_meta` sets the flag and refuses to
     # let the menu write over it.
@@ -248,7 +272,56 @@ func _refresh() -> void:
         _continue_button.visible = (_continue_seed_value != 0)
 
 
+## A0.2.4: injects the startup recovery.
+##
+## The callable returns the structured result of the recovery.
+func set_recovery_callable(the_callable: Callable) -> void:
+    _recovery_callable = the_callable
+
+
+## A0.2.4: the result of the last recovery ({} when it did not run).
+func recovery_result() -> Dictionary:
+    return _recovery_result
+
+
+## A0.2.4: whether the startup recovery settled everything.
+func recovery_is_settled() -> bool:
+    if _recovery_result.is_empty():
+        # The recovery did not run: the menu keeps its old behaviour.
+        return true
+    return str(_recovery_result.get("state", "")) in [
+        "no_pending", "applied", "already_applied", "cleanup_completed",
+    ]
+
+
+## A0.2.4: runs the startup recovery, BEFORE the profile is read.
+func _run_recovery() -> void:
+    _recovery_result = {}
+    _recovery_unsafe_seeds = [] as Array[int]
+    if not _recovery_callable.is_valid():
+        return
+    var theOutcome: Variant = _recovery_callable.call()
+    if not (theOutcome is Dictionary):
+        _recovery_result = {"state": "not_configured", "ok": false}
+        return
+    _recovery_result = theOutcome
+    var theUnsafe: Variant = _recovery_result.get("unsafe_seeds", [])
+    if theUnsafe is Array:
+        for theSeed in theUnsafe:
+            _recovery_unsafe_seeds.append(int(theSeed))
+    if not recovery_is_settled():
+        GameLog.error("ui", "the startup recovery did not settle the transactions",
+            {"state": str(_recovery_result.get("state", "")),
+            "reason": str(_recovery_result.get("reason", ""))})
+
+
 func _on_new_run_pressed() -> void:
+    # A0.2.4: an unsettled transaction forbids a new run: the old
+    # transaction must be settled first, or the rewards would be lost.
+    if not recovery_is_settled():
+        GameLog.error("ui", "the new run was refused: the recovery did not settle the transactions",
+            {"state": str(_recovery_result.get("state", ""))})
+        return
     var rng_seed: int = RngScript.randi_range(1, 999999)
     _start_battle_scene(RunLaunchRequestScript.new_run(rng_seed))
 
@@ -284,7 +357,10 @@ func _refresh_continue_target() -> void:
     if _profile == null:
         return
     if _profile.current_run_seed != 0:
-        _continue_seed_value = _profile.current_run_seed
+        # A0.2.4: the pointer may name a slot with an unsettled
+        # transaction. Such a slot is not a continuation.
+        if not _recovery_unsafe_seeds.has(_profile.current_run_seed):
+            _continue_seed_value = _profile.current_run_seed
         return
     var candidates: Array[int] = _continue_candidates()
     if candidates.size() == 1:
@@ -305,12 +381,26 @@ func _continue_candidates() -> Array[int]:
         if listed is Array:
             for s in listed:
                 seeds.append(int(s))
-        return seeds
+        return _theSafeSeeds(seeds)
     var listed_service: Variant = SaveService.list_runs()
     if listed_service is Array:
         for s in listed_service:
             seeds.append(int(s))
-    return seeds
+    return _theSafeSeeds(seeds)
+
+
+## A0.2.4: the seeds that may be continued.
+##
+## A slot that still holds an unsettled transaction is NOT offered:
+## the run is mid-transaction, and continuing it would let the player
+## walk into the same unsettled state.
+func _theSafeSeeds(theSeeds: Array[int]) -> Array[int]:
+    var theSafe: Array[int] = [] as Array[int]
+    for theSeed in theSeeds:
+        if _recovery_unsafe_seeds.has(theSeed):
+            continue
+        theSafe.append(theSeed)
+    return theSafe
 
 
 ## The seed the Continue button would restore, or 0.
