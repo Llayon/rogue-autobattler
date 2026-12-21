@@ -14,6 +14,7 @@ const RunSaveRepositoryScript = preload(
 const MetaStoreScript = preload("res://core/save/meta_store.gd")
 const RunTransactionRecoveryScript = preload(
 	"res://core/save/run_transaction_recovery.gd")
+const RunEndStorageScript = preload("res://core/save/run_end_storage.gd")
 
 
 # --------------------------------------------------------------------
@@ -206,6 +207,25 @@ static func _run_repository() -> RefCounted:
 	if _repository_override != null:
 		return _repository_override
 	return RunSaveRepositoryScript.new(SaveSvc.RUNS_DIR)
+
+
+## A0.2.5 (Stage 02.1): the STORAGE of ONE run-end operation.
+##
+## The repository and the MetaStore are obtained TOGETHER, so the
+## durable proof the repository verifies is read from the very store
+## the transaction was written to. The marker reader is bound to that
+## store by the storage itself, and the storage writes the profile
+## through it.
+##
+## There is deliberately NO static cache of either object: the pair
+## belongs to ONE operation and dies with it. A cached store would let
+## one operation's reader outlive the operation, and the marker it
+## proves would be the marker of a DIFFERENT run.
+##
+## The existing test seams are honoured, so an isolated test gets an
+## isolated pair and the production path gets the production pair.
+static func run_end_storage() -> Object:
+	return RunEndStorageScript.new(_run_repository(), _meta_store())
 
 
 ## Saves a v4 DTO for `seed_value` through a fresh
