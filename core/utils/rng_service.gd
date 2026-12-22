@@ -123,6 +123,34 @@ static func is_seeded() -> bool:
 	return _is_seeded
 
 
+## The RUNTIME-ONLY snapshot of the FULL stream state.
+##
+## The legacy `snapshot()` keeps its `{seed,state}` shape because that
+## shape is the WIRE contract of the saved checkpoints. This one is
+## NOT a wire shape: it carries the draw counter as well, and it
+## exists for the RUNTIME rollback of a REFUSED operation.
+##
+## A refusal that already drew must put the gameplay stream back
+## EXACTLY where it was -- the seed, the machine position AND the
+## counter. The legacy shape cannot express the counter, so the
+## legacy restore cannot do it.
+static func snapshot_runtime() -> Dictionary:
+	return _stream.snapshot()
+
+
+## The RUNTIME-ONLY restore of the FULL stream state.
+##
+## The counterpart of `snapshot_runtime()`: it restores the seed, the
+## machine state AND the draw counter, so the next draw is exactly the
+## draw the stream would have made without the refused operation.
+##
+## The legacy `restore()` keeps its own semantics: the wire shape
+## carries no counter, so the counter restarts at 0.
+static func restore_runtime(snap: Dictionary) -> void:
+	_stream.restore(snap)
+
+
+
 ## Debug / test helper: total draws consumed by the underlying stream.
 ## Not part of the legacy public contract; tests may rely on it.
 static func get_draw_count() -> int:
