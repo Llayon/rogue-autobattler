@@ -88,6 +88,20 @@ const STATE_RECEIPT_CONFLICT: String = "receipt_conflict"
 ##                         is already proven (or the target was
 ##                         substituted), so nothing is applied and
 ##                         nothing is destroyed
+##   already_completed  -- the run instance of the transaction ALREADY
+##                         completed: a second terminal transaction
+##                         under a newer id would pay it twice
+##   missing_completion -- an end-run cleanup without the durable proof
+##                         that the run completed: the payment receipt
+##                         is NOT a completion proof, and a pending
+##                         checkpoint may not supply one
+##   kind_status_conflict -- the kind of the transaction contradicts
+##                         the status of the checkpoint: a finished run
+##                         does not carry a treasure, and an active run
+##                         does not carry an end-run
+const STATE_ALREADY_COMPLETED: String = "already_completed"
+const STATE_MISSING_COMPLETION: String = "missing_completion"
+const STATE_KIND_STATUS_CONFLICT: String = "kind_status_conflict"
 const STATE_NOT_CONFIGURED: String = "not_configured"
 
 ## The states in which the transaction is SETTLED: the rewards are
@@ -188,6 +202,13 @@ func recover() -> Dictionary:
 	# 1. the profile. A damaged profile is NOT a default one: the
 	# recovery must not create a profile over the data on the disk.
 	var theProfile: Variant = _meta_store.load_meta()
+	# A0.2.5 (review C/D): whether the profile FILE was on the disk.
+	# The store tells a profile that NEVER existed from one that was
+	# DELETED, and the recovery needs the difference: a profile that
+	# vanishes under the recovery is not a fresh start.
+	var theProfileExisted: Variant = null
+	if _meta_store != null and _meta_store.has_method("profile_existed"):
+		theProfileExisted = bool(_meta_store.profile_existed())
 	if theProfile == null or not (theProfile is MetaProfileScript):
 		theResult["state"] = STATE_META_UNREADABLE
 		theResult["reason"] = "the meta profile could not be loaded"
@@ -343,7 +364,33 @@ func recover() -> Dictionary:
 	theResult["kind"] = theKind
 	theResult["seed"] = theSeed
 	theResult["run_instance_id"] = theRunInstanceId
-	# 5. the DURABLE marker and the ORDER of the transactions.
+	# 5. A0.2.5 (review R04): the CONSISTENCY of the kind and the
+	# status.
+	#
+	# A finished run does not carry a TREASURE transaction: a treasure
+	# is claimed DURING a run, and a checkpoint that says the run is
+	# over cannot owe one. An active run does not carry an END-RUN
+	# transaction: the run has not finished, so the terminal claim is
+	# not believable.
+	#
+	# The check is HERE and not inside a branch below, because the
+	# EQUAL branch must not bypass it: the equal branch cleans the slot
+	# up, and a cleanup on a contradictory checkpoint destroys the
+	# evidence of a contradiction.
+	var theRunStatus: String = str(theDto.get("run_status", ""))
+	if theKind == SaveSchemaV5Script.TXN_KIND_END_RUN \
+			and theRunStatus != SaveSchemaV5Script.RUN_STATUS_FINISHED:
+		theResult["state"] = STATE_UNCONFIRMED_TERMINAL
+		theResult["reason"] = "the end-run transaction is not confirmed by a terminal checkpoint"
+		theResult["unsafe_seeds"].append(theSeed)
+		return theResult
+	if theKind == SaveSchemaV5Script.TXN_KIND_TREASURE \
+			and theRunStatus == SaveSchemaV5Script.RUN_STATUS_FINISHED:
+		theResult["state"] = STATE_KIND_STATUS_CONFLICT
+		theResult["reason"] = "a finished checkpoint cannot carry a treasure transaction"
+		theResult["unsafe_seeds"].append(theSeed)
+		return theResult
+	# 6. the DURABLE marker and the ORDER of the transactions.
 	#
 	# The marker is the WATERMARK of the applied transactions: it names
 	# the last transaction whose meta part the profile carries. The
@@ -416,27 +463,115 @@ func recover() -> Dictionary:
 		theResult["reason"] = "the durable marker and the transaction cannot be ordered: %s" % theOrderReason
 		theResult["unsafe_seeds"].append(theSeed)
 		return theResult
+	# 7. A0.2.5 (review C/D): the DURABLE FACTS of the profile, read
+	# ONCE and from ONE generation of it.
+	#
+	# The marker, the payment receipt and the completion ledger are
+	# facts of the SAME profile. Three separate reads observe three
+	# different generations, and a decision made of three generations
+	# decides about none of them.
+	#
+	# The read happens at the LAST moment before the commit: a fact
+	# that was written after the read cannot be ignored.
+	var theFacts: Dictionary = {}
+	if _receipt_reader != null:
+		theFacts = _receipt_reader.read_facts(theTxnId, theRunInstanceId)
+	# The read FAILED: the durable facts could not be established. A
+	# read failure is NOT the absence of a proof -- an unreadable
+	# profile must not be treated as a profile without receipts, and the
+	# profile that could not be read must not be overwritten.
+	if not bool(theFacts.get("readable", false)):
+		theResult["state"] = STATE_META_UNREADABLE
+		theResult["reason"] = "the durable profile could not be read"
+		theResult["unsafe_seeds"].append(theSeed)
+		return theResult
+	# The profile VANISHED: it was there when the recovery started and
+	# it is gone now. The decision was made on a profile that does not
+	# exist any more, and writing a new one would resurrect a deleted
+	# profile with the rewards on it.
+	var theExistedNow: Variant = theFacts.get("existed", null)
+	if (theProfileExisted is bool) and (theExistedNow is bool) \
+			and bool(theProfileExisted) and not bool(theExistedNow):
+		theResult["state"] = STATE_META_UNREADABLE
+		theResult["reason"] = "the durable profile disappeared during the recovery"
+		theResult["unsafe_seeds"].append(theSeed)
+		return theResult
+	# The MARKER must not have moved: the order of the transactions was
+	# decided on the marker of the profile that was read at the start.
+	# A marker that names another transaction now means that another
+	# writer settled something else, and the write would roll the
+	# profile back.
+	var theDurableMarker: String = str(theFacts.get("marker", ""))
+	if theDurableMarker != theMarkerId:
+		theResult["state"] = STATE_MARKER_CHANGED
+		theResult["reason"] = "the durable marker changed during the recovery"
+		theResult["unsafe_seeds"].append(theSeed)
+		return theResult
+	# 6. the equal and the newer execution.
 	if theOrder == RunTransactionOrderScript.RELATION_EQUAL:
 		# The rewards are already there (the crash window W3): the
 		# recovery applies nothing and only cleans up.
+		#
+		# A0.2.5 (review R02): the DURABLE RECEIPT is read BEFORE the
+		# cleanup is authorized. The marker names the transaction, and
+		# the receipt names WHAT was paid: the exact transaction, its
+		# kind and the canonical digest of its target. A receipt that
+		# disagrees with the pending is a CONTRADICTION: one
+		# transaction cannot have carried two targets, so the pending
+		# is not the transaction the marker names. A contradiction
+		# NEVER authorizes a cleanup: the checkpoint evidence and the
+		# profile bytes stay exactly as they are.
+		var theEqualReceipt: Dictionary = theFacts.get("receipt", {})
+		if not theEqualReceipt.is_empty():
+			var theEqualDigest: String = RunTransactionReceiptReaderScript.target_digest(
+				theTarget)
+			if str(theEqualReceipt.get("kind", "")) != theKind:
+				theResult["state"] = STATE_RECEIPT_CONFLICT
+				theResult["reason"] = "the durable receipt of the transaction carries another kind"
+				theResult["unsafe_seeds"].append(theSeed)
+				return theResult
+			if str(theEqualReceipt.get("target_digest", "")) != theEqualDigest:
+				theResult["state"] = STATE_RECEIPT_CONFLICT
+				theResult["reason"] = "the durable receipt of the transaction carries another digest"
+				theResult["unsafe_seeds"].append(theSeed)
+				return theResult
+		# A0.2.5 (review R03): an END-RUN cleanup needs the durable
+		# proof that the run COMPLETED.
+		#
+		# The payment receipt and the completion proof are INDEPENDENT:
+		# a receipt says the transaction was PAID, the ledger says the
+		# run FINISHED. The receipt of an end-run therefore does NOT
+		# prove that the run finished, and the pending checkpoint may
+		# NOT supply the missing proof: in this branch the checkpoint
+		# is the very thing under suspicion.
+		#
+		# A terminal cleanup without the durable proof is REFUSED
+		# through a controlled state: the evidence stays on the disk
+		# and the slot is not continued.
+		if theKind == SaveSchemaV5Script.TXN_KIND_END_RUN \
+				and not bool(theFacts.get("completed", false)):
+			theResult["state"] = STATE_MISSING_COMPLETION
+			theResult["reason"] = "the end-run cleanup has no durable proof that the run completed"
+			theResult["unsafe_seeds"].append(theSeed)
+			return theResult
 		theResult["already_applied"] = true
 	else:
-		# 6. A0.2.5: the TERMINAL CONFIRMATION.
+		# A0.2.5 (review R01): a run instance that ALREADY completed
+		# must not receive a SECOND terminal payout under a newer
+		# transaction id.
 		#
-		# An end-run transaction claims the run FINISHED. The claim is
-		# only believable if the CHECKPOINT says so: the kind of the
-		# transaction is not a proof, and a pending whose kind is
-		# "end_run" while its checkpoint still says "active" is a run
-		# that has NOT finished.
+		# The order of the transactions alone cannot say it: a newer id
+		# is a NEWER TRANSACTION, and a run that already reached its
+		# terminal checkpoint cannot reach it twice. The DURABLE
+		# COMPLETION LEDGER says it, and it is read from the disk.
 		#
-		# An unconfirmed terminal application is REFUSED: nothing is
-		# paid, no completion proof is created, and the evidence stays
-		# on the disk.
-		var theRunStatus: String = str(theDto.get("run_status", ""))
+		# The refusal is total: nothing is applied, no proof is
+		# created, the checkpoint evidence stays on the disk, and the
+		# profile bytes stay exactly as they are.
 		if theKind == SaveSchemaV5Script.TXN_KIND_END_RUN \
-				and theRunStatus != SaveSchemaV5Script.RUN_STATUS_FINISHED:
-			theResult["state"] = STATE_UNCONFIRMED_TERMINAL
-			theResult["reason"] = "the end-run transaction is not confirmed by a terminal checkpoint"
+				and bool(theFacts.get("completed", false)):
+			theResult["state"] = STATE_ALREADY_COMPLETED
+			theResult["reason"] = "the run instance already completed: the transaction is not applied again"
 			theResult["unsafe_seeds"].append(theSeed)
 			return theResult
 		# 7. the PURE application of the absolute target. The caller's
@@ -446,8 +581,13 @@ func recover() -> Dictionary:
 		# The applied profile carries the PAYMENT PROOF of the
 		# transaction: its receipt, with the digest of the exact target
 		# that was applied.
+		# A0.2.5 (review C/D): the base is the profile that was JUST
+		# read. The write must never carry an OLD copy of the profile
+		# over a newer one: everything the newer copy carries -- the
+		# receipts, the ledger, the currency -- would be rolled back.
+		var theFreshProfile: MetaProfileScript = theFacts.get("profile", null) as MetaProfileScript
 		var theApplied: MetaProfileScript = apply_absolute(
-			theProfile, theTarget, theTxnId)
+			theFreshProfile, theTarget, theTxnId)
 		# 8. A0.2.5: the COMPLETION PROOF. It is a SEPARATE fact from the
 		# payment proof, and it is created only from a checkpoint that
 		# CONFIRMS the terminal state. It joins the SAME write: a
@@ -462,6 +602,20 @@ func recover() -> Dictionary:
 				theResult["unsafe_seeds"].append(theSeed)
 				return theResult
 			theApplied = theProof.get("profile")
+		# A0.2.5 (review R05): the pointer to the ACTIVE run.
+		#
+		# The transaction that is settled here is a TERMINAL one: the
+		# run is over, so the pointer that names it must not survive
+		# the settlement. The pointer is cleared in the SAME atomic
+		# commit as the rewards -- a profile that still names the
+		# finished run would offer it for a continuation.
+		#
+		# The pointer of ANOTHER run is NOT cleared: the pointer names
+		# a seed, and a different seed is a different run whose
+		# pointer must survive this settlement untouched.
+		if theKind == SaveSchemaV5Script.TXN_KIND_END_RUN \
+				and int(theApplied.current_run_seed) == int(theParsedId.get("seed", -1)):
+			theApplied.current_run_seed = 0
 		# 9. A0.2.5: the DURABLE RECEIPTS of this transaction, read at
 		# the LAST moment.
 		#
@@ -472,7 +626,7 @@ func recover() -> Dictionary:
 		#
 		# A receipt with the SAME digest proves that the payment was
 		# already made: the rewards must NOT be applied a second time.
-		var theDurableReceipt: Dictionary = _theDurableReceipt(theTxnId)
+		var theDurableReceipt: Dictionary = theFacts.get("receipt", {})
 		if not theDurableReceipt.is_empty():
 			var theDigest: String = RunTransactionReceiptReaderScript.target_digest(theTarget)
 			if str(theDurableReceipt.get("target_digest", "")) != theDigest:
@@ -488,6 +642,18 @@ func recover() -> Dictionary:
 			theResult["already_applied"] = true
 			theResult["reason"] = "the durable receipt already proves the payment"
 			theApplied = null
+			# A0.2.5 (review R03): the cleanup of an end-run needs the
+			# durable proof that the run COMPLETED, and this branch
+			# writes NOTHING: the proof cannot be created here, and a
+			# receipt is not a proof of completion. The cleanup is
+			# refused, and the evidence stays on the disk.
+			if theKind == SaveSchemaV5Script.TXN_KIND_END_RUN \
+					and not bool(theFacts.get("completed", false)):
+				theResult["state"] = STATE_MISSING_COMPLETION
+				theResult["reason"] = "the end-run cleanup has no durable proof that the run completed"
+				theResult["already_applied"] = false
+				theResult["unsafe_seeds"].append(theSeed)
+				return theResult
 		# 10. the DURABLE commit of the meta part. The marker, the
 		# rewards, the receipt and the completion proof land in ONE
 		# atomic write, so they can never be separated on the disk.
@@ -498,11 +664,6 @@ func recover() -> Dictionary:
 		# profile on the disk: the write would roll the profile back.
 		# The refusal happens BEFORE the write: nothing is paid and
 		# nothing is touched.
-		if read_applied_txn_id() != theMarkerId:
-			theResult["state"] = STATE_MARKER_CHANGED
-			theResult["reason"] = "the durable marker changed during the recovery"
-			theResult["unsafe_seeds"].append(theSeed)
-			return theResult
 		if theApplied != null and not bool(_meta_store.save_meta(theApplied)):
 			# The write failed: the slot keeps the pending transaction,
 			# the rewards are NOT applied, and the next start repeats.
@@ -721,18 +882,6 @@ static func apply_absolute(theProfile: MetaProfileScript,
 			theApplied.applied_meta_receipts,
 			RunTransactionReceiptReaderScript.make_receipt(theTxnId, theKind, theTarget))
 	return theApplied
-
-
-## A0.2.5: the DURABLE receipt of a transaction, read from the disk.
-##
-## The reader is a leaf over the store, so the answer is read FROM THE
-## DISK at every call: the recovery asks it at the LAST moment before
-## the write, so a receipt that was written after the check cannot be
-## ignored. A missing or damaged profile yields NO receipt.
-func _theDurableReceipt(p_txn_id: String) -> Dictionary:
-	if _receipt_reader == null:
-		return {}
-	return _receipt_reader.read_receipt(p_txn_id)
 
 
 ## A0.2.5: the COMPLETION PROOF of a run instance.

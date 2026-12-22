@@ -104,6 +104,65 @@ func _theProfile() -> Variant:
 	return _meta_store.load_meta()
 
 
+## The DURABLE FACTS of ONE read of the profile.
+##
+## Every fact comes from the SAME profile object: the marker, the
+## receipt of the transaction and the completion ledger are facts of ONE
+## profile, and a decision made of two different profiles decides about
+## neither of them.
+##
+## The result:
+##   readable  -- whether the profile could be read AT ALL. A read
+##                FAILURE is not the absence of a proof, and the two
+##                answers must never be confused.
+##   existed   -- whether the profile FILE was on the disk (null when
+##                the store cannot say)
+##   marker    -- the durable marker of that profile
+##   receipt   -- the receipt of the transaction ({} when there is none)
+##   completed -- whether the run instance is on the completion ledger
+##   profile   -- the profile object itself (null when it was unreadable)
+##
+## The MARKER READER keeps its own independent read: the repository
+## proves the marker BY ITSELF before a destructive cleanup, and that
+## proof must not depend on this reader.
+func read_facts(p_txn_id: String, p_run_instance_id: String) -> Dictionary:
+	var theFacts: Dictionary = {
+		"readable": false,
+		"existed": null,
+		"marker": "",
+		"receipt": {} as Dictionary,
+		"completed": false,
+		"profile": null,
+	}
+	var theProfile: Variant = _theProfile()
+	if theProfile == null or not (theProfile is MetaProfileScript):
+		return theFacts
+	theFacts["readable"] = true
+	theFacts["profile"] = theProfile
+	theFacts["marker"] = str(theProfile.applied_meta_txn_id)
+	var theReceipts: Variant = theProfile.applied_meta_receipts
+	if theReceipts is Array:
+		theFacts["receipt"] = find_receipt(theReceipts, p_txn_id)
+	var theCompleted: Variant = theProfile.completed_run_instance_ids
+	if theCompleted is Array:
+		theFacts["completed"] = (theCompleted as Array).has(p_run_instance_id)
+	theFacts["existed"] = _theStoreExisted()
+	return theFacts
+
+
+## Whether the profile FILE was on the disk at the last load.
+##
+## The store knows the difference between a profile that never existed
+## and one that was DELETED; a store that cannot answer (a test seam)
+## yields an UNKNOWN answer, and an unknown answer never refuses.
+func _theStoreExisted() -> Variant:
+	if _meta_store == null:
+		return null
+	if not _meta_store.has_method("profile_existed"):
+		return null
+	return bool(_meta_store.profile_existed())
+
+
 # -----------------------------------------------------------------------------
 # The vocabulary side -- pure functions, no disk
 # -----------------------------------------------------------------------------

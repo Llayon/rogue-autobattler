@@ -227,6 +227,20 @@ func load_meta() -> Object:
 	return theProfile
 
 
+## Whether the profile FILE was on the disk at the last load.
+##
+## A profile that NEVER existed and a profile that was DELETED are two
+## different states, and only the store can tell them apart: a load of
+## a missing file answers with a NEW default profile, exactly like the
+## first run of the game.
+##
+## The caller that read a profile earlier needs the difference: a
+## profile that was there and is gone is not a fresh start, and the
+## data it carried is gone with it.
+func profile_existed() -> bool:
+	return last_load_existed
+
+
 ## Recovers the slot: restores the previous generation when the
 ## target is missing or damaged, and removes a stale commit-old.
 ##
