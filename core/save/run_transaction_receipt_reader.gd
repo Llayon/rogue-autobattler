@@ -119,6 +119,7 @@ func _theProfile() -> Variant:
 ##                the store cannot say)
 ##   marker    -- the durable marker of that profile
 ##   receipt   -- the receipt of the transaction ({} when there is none)
+##   receipt_conflict -- matching records disagree on kind or target
 ##   completed -- whether the run instance is on the completion ledger
 ##   profile   -- the profile object itself (null when it was unreadable)
 ##
@@ -131,6 +132,7 @@ func read_facts(p_txn_id: String, p_run_instance_id: String) -> Dictionary:
 		"existed": null,
 		"marker": "",
 		"receipt": {} as Dictionary,
+		"receipt_conflict": false,
 		"completed": false,
 		"profile": null,
 	}
@@ -142,7 +144,17 @@ func read_facts(p_txn_id: String, p_run_instance_id: String) -> Dictionary:
 	theFacts["marker"] = str(theProfile.applied_meta_txn_id)
 	var theReceipts: Variant = theProfile.applied_meta_receipts
 	if theReceipts is Array:
-		theFacts["receipt"] = find_receipt(theReceipts, p_txn_id)
+		var match_receipt: Dictionary = {}
+		for entry in theReceipts:
+			if not (entry is Dictionary) or str(entry.get("txn_id", "")) != p_txn_id:
+				continue
+			if match_receipt.is_empty():
+				match_receipt = entry
+			elif str(entry.get("kind", "")) != str(match_receipt.get("kind", "")) \
+					or str(entry.get("target_digest", "")) != str(match_receipt.get("target_digest", "")):
+				theFacts["receipt_conflict"] = true
+				break
+		theFacts["receipt"] = match_receipt
 	var theCompleted: Variant = theProfile.completed_run_instance_ids
 	if theCompleted is Array:
 		theFacts["completed"] = (theCompleted as Array).has(p_run_instance_id)

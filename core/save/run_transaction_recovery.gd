@@ -342,6 +342,13 @@ func recover() -> Dictionary:
 		theResult["reason"] = "the transaction id is malformed: %s" % str(theParsedId.get("reason", ""))
 		theResult["unsafe_seeds"].append(theSeed)
 		return theResult
+	# The IDs can agree with each other while naming a different save slot.
+	if int(theParsedId.seed) != theSeed or int(theDto.get("seed", 0)) != theSeed \
+			or str(thePending.get("txn_id", "")) != theTxnId:
+		theResult["state"] = STATE_INVALID_TARGET
+		theResult["reason"] = "the checkpoint and transaction do not identify the same slot"
+		theResult["unsafe_seeds"].append(theSeed)
+		return theResult
 	if not RunTransactionOrderScript.belongs_to_run_instance(
 			theTxnId, theRunInstanceId):
 		theResult["state"] = STATE_INVALID_TARGET
@@ -507,6 +514,11 @@ func recover() -> Dictionary:
 		theResult["reason"] = "the durable marker changed during the recovery"
 		theResult["unsafe_seeds"].append(theSeed)
 		return theResult
+	if theFacts.get("receipt_conflict", false):
+		theResult["state"] = STATE_RECEIPT_CONFLICT
+		theResult["reason"] = "the durable receipts for this transaction disagree"
+		theResult["unsafe_seeds"].append(theSeed)
+		return theResult
 	# 6. the equal and the newer execution.
 	if theOrder == RunTransactionOrderScript.RELATION_EQUAL:
 		# The rewards are already there (the crash window W3): the
@@ -522,6 +534,13 @@ func recover() -> Dictionary:
 		# NEVER authorizes a cleanup: the checkpoint evidence and the
 		# profile bytes stay exactly as they are.
 		var theEqualReceipt: Dictionary = theFacts.get("receipt", {})
+		# A completed run does not identify the paid target. Legacy treasure
+		# checkpoints may still have only a marker.
+		if theKind == SaveSchemaV5Script.TXN_KIND_END_RUN and theEqualReceipt.is_empty():
+			theResult["state"] = STATE_RECEIPT_CONFLICT
+			theResult["reason"] = "the terminal marker has no matching payment receipt"
+			theResult["unsafe_seeds"].append(theSeed)
+			return theResult
 		if not theEqualReceipt.is_empty():
 			var theEqualDigest: String = RunTransactionReceiptReaderScript.target_digest(
 				theTarget)

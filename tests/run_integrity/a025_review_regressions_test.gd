@@ -101,6 +101,8 @@ const SEED_R5: int = 883015
 const SEED_R6: int = 883016
 const SEED_R7: int = 883017
 const SEED_R8: int = 883018
+const SEED_R9: int = 883019
+const SEED_R10: int = 883020
 const SEED_C: int = 883021
 const SEED_D: int = 883022
 const SEED_E: int = 883023
@@ -144,6 +146,8 @@ func _run() -> void:
 	await _test_R6_the_active_end_run_is_refused()
 	await _test_R7_the_already_completed_instance_is_refused()
 	await _test_R8_the_paid_transaction_is_not_paid_again()
+	_test_R9_foreign_instance_and_transaction()
+	_test_R10_terminal_payment_evidence()
 	await _test_A_the_prepared_transaction_is_frozen()
 	await _test_B_the_post_draw_refusal_restores_the_stream()
 	await _test_C_the_unreadable_profile_before_the_commit_is_refused()
@@ -742,6 +746,54 @@ func _test_R8_the_paid_transaction_is_not_paid_again() -> void:
 		"[R8] the pending checkpoint was cleaned up")
 	_check(_theMetaBytes() == theMetaBefore,
 		"[R8] the profile was not rewritten")
+
+
+func _expect_preserved(seed_value: int, expected: String, label: String) -> void:
+	var slot_before := _theSlotBytes(seed_value)
+	var meta_before := _theMetaBytes()
+	_check(not slot_before.is_empty() and not meta_before.is_empty(), label + " fixture")
+	var result: Dictionary = _theRecovery().recover()
+	_check(not result.ok and result.state == expected, label + " refusal", str(result))
+	_check(not result.rewards_applied and not result.cleanup_completed, label + " no effects")
+	_check(result.unsafe_seeds.has(seed_value), label + " unsafe slot")
+	_check(_theSlotBytes(seed_value) == slot_before, label + " checkpoint preserved")
+	_check(_theMetaBytes() == meta_before, label + " profile preserved")
+
+
+func _test_R9_foreign_instance_and_transaction() -> void:
+	_theClearTree()
+	# Both IDs agree with each other but refer to a different slot.
+	var dto := _theValidDto(SEED_R9)
+	dto.run_status = "finished"
+	dto.run_instance_id = _theInstanceId(THE_OTHER_SEED)
+	dto.pending_txn = {
+		"txn_id": _theTxnId(THE_OTHER_SEED),
+		"kind": THE_KIND_END_RUN,
+		"target": _theTarget(),
+	}
+	_theWriteDto(SEED_R9, dto)
+	_thePutProfile(_theProfile(THE_OTHER_SEED))
+	_expect_preserved(SEED_R9, "invalid_target", "[R9] foreign seed")
+
+
+func _test_R10_terminal_payment_evidence() -> void:
+	var txn_id := _theTxnId(SEED_R10)
+	for mode in ["missing", "conflict_last", "conflict_first"]:
+		_theClearTree()
+		var profile := _theCompletedProfile(SEED_R10, txn_id, _theTarget())
+		profile.current_run_seed = 0
+		var target := _theTarget()
+		if mode == "missing":
+			profile.applied_meta_receipts.clear()
+			target = _theTarget(99)
+		else:
+			var other := _thePaidProfile(SEED_R10, txn_id, _theTarget(99))
+			profile.applied_meta_receipts.append(other.applied_meta_receipts[0])
+			if mode == "conflict_first":
+				profile.applied_meta_receipts.reverse()
+		_theWritePending(SEED_R10, txn_id, THE_KIND_END_RUN, target)
+		_thePutProfile(profile)
+		_expect_preserved(SEED_R10, "receipt_conflict", "[R10] " + mode)
 
 
 # -----------------------------------------------------------------------------
