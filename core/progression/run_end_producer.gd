@@ -1,9 +1,9 @@
 extends RefCounted
-## A0.2.5 (Stage 02.2-A): the PREPARATION of the end-run transaction.
+## A0.2.5 (Stage 02.2-A/B): prepare and execute one end-run transaction.
 ##
-## The producer owns the terminal transaction of ONE run. This stage
-## implements the PREPARATION ONLY: the rewards are computed on an
-## independent copy of the MetaProfile, the unlock is drawn ONCE, the
+## The producer owns the terminal transaction of ONE run.
+## Preparation computes rewards on an independent copy of the
+## MetaProfile. The unlock is drawn ONCE, the
 ## absolute target is formed, the transaction id is derived by the
 ## project contract, and the terminal checkpoint DTO is built through
 ## the canonical v5 mapper and stamped with the pending transaction.
@@ -27,9 +27,8 @@ extends RefCounted
 ##     is FIXED. A repeat returns the SAME prepared transaction and
 ##     draws NOTHING again; a request for ANOTHER run end is refused
 ##     instead of silently replacing the prepared one.
-##   - NO DISK: the preparation writes NOTHING. The durable stages (the
-##     terminal checkpoint, the meta commit and the verified cleanup)
-##     belong to Stage 02.2-B.
+##   - Preparation performs no writes. Execution resumes at the first
+##     unfinished step using the checkpoint and durable payment proofs.
 ##
 ## The ownership chain is one-directional and free of cycles:
 ##
@@ -51,6 +50,9 @@ extends RefCounted
 ## fiction. The producer therefore REQUIRES the run instance id that
 ## the run already carries, and refuses a malformed one.
 
+const Recovery = preload("res://core/save/run_transaction_recovery.gd")
+const Receipts = preload("res://core/save/run_transaction_receipt_reader.gd")
+const Repository = preload("res://core/save/run_save_repository.gd")
 const MetaProfileScript = preload("res://core/progression/meta_profile.gd")
 const RunCheckpointV5MapperScript = preload(
 	"res://core/progression/run_checkpoint_v5_mapper.gd")
@@ -450,3 +452,149 @@ static func _theCopyProfile(theSource: Object, theTarget: Object) -> void:
 	theTarget.completed_run_instance_ids = theCompleted
 	theTarget.battle_speed = float(theSource.battle_speed)
 	theTarget.show_damage_numbers = bool(theSource.show_damage_numbers)
+
+
+## Retry with this same producer. Only a settled result permits success events.
+## rewards_applied means this invocation committed the profile. A failed
+## cleanup leaves the payment durable and the terminal checkpoint pending.
+func execute() -> Dictionary:
+	if _prepared.is_empty():
+		return _execution_result("not_prepared")
+	if _storage == null or _storage.repository == null or _storage.meta_store == null:
+		return _execution_result("not_configured")
+	var repo: Object = _storage.repository
+	var reader := Receipts.new(_storage.meta_store)
+	var slot := _slot_stage()
+	if slot not in ["empty", "active", "pending"]:
+		return _execution_result(slot)
+
+	# Check for a paid retry BEFORE creating a checkpoint. Otherwise the
+	# second execute after successful cleanup would resurrect the slot.
+	var facts := reader.read_facts(txn_id(), run_instance_id())
+	var payment := _payment_stage(facts)
+	if payment == "paid":
+		if slot == "empty":
+			return _execution_result("already_applied", facts.profile)
+		if slot != "pending":
+			return _execution_result("slot_conflict")
+		return _finish_paid(facts.profile, false)
+	if payment != "unpaid":
+		return _execution_result(payment)
+
+	if slot != "pending":
+		var saved: RefCounted = repo.save_run_v5(_prepared.seed, _prepared.dto)
+		if saved == null or saved.is_error():
+			return _execution_result("checkpoint_failed")
+
+		# Confirm the exact terminal checkpoint and refresh the profile after
+		# writing it. A retry with an existing pending already did both reads.
+		var verified := _slot_stage()
+		if verified in ["active", "empty"]:
+			return _execution_result("checkpoint_changed")
+		if verified != "pending":
+			return _execution_result(verified)
+		var previous_marker: String = facts.marker
+		facts = reader.read_facts(txn_id(), run_instance_id())
+		payment = _payment_stage(facts)
+		if payment == "paid":
+			return _finish_paid(facts.profile, false)
+		if payment != "unpaid":
+			return _execution_result(payment)
+		if facts.marker != previous_marker:
+			return _execution_result("marker_changed")
+
+	var applied := Recovery.apply_absolute(facts.profile, _prepared.target, txn_id())
+	var proof := Recovery.apply_completion_proof(
+		applied, run_instance_id(), _prepared.dto.run_status)
+	if not proof.ok:
+		return _execution_result("unconfirmed_terminal")
+	applied = proof.profile
+	if applied.current_run_seed == _prepared.seed:
+		applied.current_run_seed = 0
+	if not _storage.write_meta(applied):
+		return _execution_result("meta_write_failed")
+
+	# Never authorize cleanup on the strength of the writer's return value.
+	var committed := reader.read_facts(txn_id(), run_instance_id())
+	payment = _payment_stage(committed)
+	if payment != "paid":
+		return _execution_result("payment_unconfirmed" if payment == "unpaid" else payment)
+	return _finish_paid(committed.profile, true)
+
+
+## Only an active checkpoint of this instance can be replaced. A terminal
+## retry must match the canonical bytes written by this producer, including
+## the precomputed reward, RNG continuation and transaction identity.
+func _slot_stage() -> String:
+	var repo: Object = _storage.repository
+	var seed_value: int = _prepared.seed
+	for entry in repo.pending_transactions():
+		if entry.get("unreadable", false):
+			return "slot_unreadable"
+		if entry.get("seed") != seed_value or entry.get("txn_id") != txn_id():
+			return "pending_conflict"
+	var slot: Dictionary = repo.slot_state(seed_value)
+	if not slot.ok:
+		if slot.unreadable or repo.slot_is_occupied(seed_value):
+			return "slot_unreadable"
+		return "empty"
+	var dto: Dictionary = slot.dto
+	if dto.get("seed") != seed_value or dto.get("run_instance_id") != run_instance_id():
+		return "slot_conflict"
+	if slot.pending.is_empty():
+		return "active" if dto.run_status == SaveSchemaV5Script.RUN_STATUS_ACTIVE else "slot_conflict"
+	var expected := Repository.serialize_canonical_bytes(_prepared.dto)
+	if slot.digest != expected.get_string_from_utf8().sha256_text():
+		return "pending_conflict"
+	return "pending"
+
+
+func _payment_stage(facts: Dictionary) -> String:
+	# A live run requires the durable reservation made by start_run().
+	# A missing file here cannot safely be treated as a first launch.
+	if not facts.readable or not facts.existed:
+		return "meta_unreadable"
+	if facts.receipt_conflict:
+		return "receipt_conflict"
+	var receipt: Dictionary = facts.receipt
+	if not receipt.is_empty():
+		if not Receipts.is_receipt_valid(receipt) or receipt.txn_id != txn_id() \
+				or receipt.kind != THE_KIND \
+				or receipt.target_digest != Receipts.target_digest(_prepared.target):
+			return "receipt_conflict"
+		if not facts.completed:
+			return "missing_completion"
+		return "paid" if facts.marker == txn_id() else "marker_conflict"
+	if facts.marker == txn_id():
+		return "receipt_conflict"
+	if facts.completed:
+		return "already_completed"
+	if facts.marker != "":
+		var order := RunTransactionOrderScript.compare(txn_id(), facts.marker)
+		if order.relation != RunTransactionOrderScript.RELATION_NEWER:
+			return "marker_conflict"
+	return "unpaid"
+
+
+func _finish_paid(profile: Object, wrote: bool) -> Dictionary:
+	# A write may have taken place since the slot was inspected. The
+	# repository also checks the marker and target independently.
+	if _slot_stage() == "pending":
+		var result: RefCounted = _storage.repository.finalize_resolved_pending(
+			_prepared.seed, txn_id(), run_instance_id(), _prepared.target)
+		if result != null and not result.is_error():
+			return _execution_result("applied" if wrote else "cleanup_completed", profile, wrote)
+	return _execution_result("cleanup_pending", profile, wrote)
+
+
+func _execution_result(state: String, profile: Object = null, wrote: bool = false) -> Dictionary:
+	return {
+		"state": state,
+		"ok": state in ["applied", "cleanup_completed", "already_applied"],
+		"txn_id": txn_id(),
+		"rewards_applied": wrote,
+		"already_applied": profile != null and not wrote,
+		"cleanup_pending": state == "cleanup_pending",
+		"cleanup_completed": state in ["applied", "cleanup_completed"],
+		"profile": profile,
+	}

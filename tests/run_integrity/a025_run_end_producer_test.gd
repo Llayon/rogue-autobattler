@@ -16,7 +16,7 @@ extends SceneTree
 ##     passes BOTH validators;
 ##   - the preparation writes NOTHING to the disk.
 ##
-## The scenarios:
+## The scenarios of the PREPARATION:
 ##   P01 -- a victory with an available unlock;
 ##   P02 -- a defeat: no unlock and no RNG;
 ##   P03 -- every unit is already unlocked: no fictitious unlock;
@@ -29,6 +29,43 @@ extends SceneTree
 ##   P10 -- the reuse of the prepared data spends no RNG;
 ##   P11 -- the prepared txn_id and target are stable;
 ##   P12 -- one seed, two instance ids, two transactions.
+##
+## A0.2.5 (Stage 02.2-B): the EXECUTION of the prepared operation.
+##
+## The execution lands the PREPARED transaction in the order the
+## durability requires: the durable terminal checkpoint with its
+## pending transaction, the coherent read of the ACTUAL MetaProfile,
+## the atomic meta commit, and the verified cleanup.
+##
+## The stage is decided by the DURABLE state and not by a memory flag:
+## a retry repeats the part that did not land and NOTHING else. The
+## producer never draws here and never mints an id here: the prepared
+## transaction is FROZEN, and a retry writes the very same bytes.
+##
+## The scenarios of the EXECUTION:
+##   P13 -- the terminal checkpoint FAILS to land, and the retry lands
+##          the SAME prepared operation: no new RNG draw, no new id;
+##   P14 -- the meta commit FAILS, and the retry applies ONLY the
+##          missing commit: no new checkpoint, exactly one payment;
+##   P15 -- the verified cleanup FAILS, and the retry repeats ONLY the
+##          cleanup: the payment stays, the rewards are not credited a
+##          second time;
+##   P16 -- the six facts land in ONE profile: the absolute rewards,
+##          the unlocks, the marker, the receipt, the completion proof
+##          and the cleared pointer of the finished run;
+##   P17 -- the frozen data survives the caller: the prepared
+##          transaction is not recomputed, and a defeat grants nothing;
+##   P18 -- the repeat after the full success is a no-op that confirms
+##          the durable proofs, and a missing proof cannot recreate the
+##          slot;
+##   P19 -- the foreign content of the slot survives: another pending,
+##          another target and another run instance of the same seed;
+##   P20 -- an unreadable durable state is refused, not taken for an
+##          absent one, and the retry reuses the pending checkpoint;
+##   P21 -- the payment evidence is checked: the receipt, its digest,
+##          its duplicates, the completion proof and the marker;
+##   P22 -- the pointer of another run survives the commit, and the
+##          commit is built from the read AFTER the checkpoint.
 ##
 ## Everything happens in ISOLATED directories. The production saves are
 ## never touched.
@@ -83,6 +120,16 @@ func _run() -> void:
 	await _test_P10_the_reuse_spends_no_rng()
 	await _test_P11_the_prepared_transaction_is_stable()
 	await _test_P12_one_seed_two_instances()
+	_test_P13_checkpoint_failure()
+	_test_P14_meta_failure()
+	_test_P15_cleanup_failure()
+	_test_P16_atomic_rewards()
+	_test_P17_frozen_inputs()
+	_test_P18_paid_noop()
+	_test_P19_foreign_slots()
+	_test_P20_unreadable_data()
+	_test_P21_payment_evidence()
+	_test_P22_other_pointer()
 
 
 # -----------------------------------------------------------------------------
@@ -722,3 +769,285 @@ func _test_P12_one_seed_two_instances() -> void:
 	_check(not RunTransactionOrderScript.belongs_to_run_instance(
 			str(theOne.get("txn_id", "")), str(theTwo.get("run_instance_id", ""))),
 		"[P12] the transaction of one instance is not the other's")
+
+
+# Stage 02.2-B. Both adapters forward to the real isolated filesystem.
+const Recovery = preload("res://core/save/run_transaction_recovery.gd")
+const FaultOps = preload("res://tests/save_repository/support/run_save_file_ops_fault.gd")
+const Receipts = preload("res://core/save/run_transaction_receipt_reader.gd")
+
+
+func _execution(number: int, victory: bool = true, gate: bool = false) -> Dictionary:
+	var seed_value := 884000 + number
+	var name := "exec_%d" % number
+	var run_ops := FaultOps.new()
+	var meta_ops := FaultOps.new()
+	var repo := RunSaveRepositoryScript.new(_theFreshDir(name + "_runs/"), run_ops)
+	var meta_dir := _theFreshDir(name + "_meta/")
+	var store: MetaStoreScript = _GateStore.new(meta_dir) if gate else MetaStoreScript.new(meta_dir)
+	store.ops = meta_ops
+	var pair := RunEndStorageScript.new(repo, store)
+	var producer := RunEndProducerScript.new(pair)
+	var profile: Object = _theProfile(3, 1, 50, 2, [&"warrior", &"archer"])
+	profile.current_run_seed = seed_value
+	_check(pair.write_meta(profile), "[P%d] durable initial profile" % number)
+	var live := _theState(seed_value, 3, "%d:3" % seed_value)
+	RngServiceScript.seed_run(70001)
+	var parts := _theCheckpoint()
+	if number == 17:
+		parts.map["visited"] = [1]
+	var prepared_result := producer.prepare(victory, profile, live, parts)
+	_check(prepared_result.ok, "[P%d] prepared" % number, str(prepared_result.get("reason")))
+	return {
+		"seed": seed_value, "producer": producer, "repo": repo, "store": store,
+		"run_ops": run_ops, "meta_ops": meta_ops, "profile": profile,
+		"parts": parts, "op": prepared_result.prepared, "path": repo.run_path(seed_value),
+		"meta": store.meta_path(), "rng": RngServiceScript.snapshot_runtime(),
+	}
+
+
+func _expect_execution(f: Dictionary, state: String, ok: bool) -> Dictionary:
+	var result: Dictionary = f.producer.execute()
+	_check(result.get("state") == state and result.get("ok") == ok,
+		"[%d] expected %s" % [f.seed, state], str(result.get("state")))
+	_check(RngServiceScript.snapshot_runtime() == f.rng, "[%d] execution spent no RNG" % f.seed)
+	return result
+
+
+func _expect_unchanged(f: Dictionary, state: String) -> void:
+	var checkpoint := FileAccess.get_sha256(f.path)
+	var profile := FileAccess.get_sha256(f.meta)
+	_check(checkpoint != "" and profile != "", "both fixtures exist")
+	_expect_execution(f, state, false)
+	_check(FileAccess.get_sha256(f.path) == checkpoint, "preserved checkpoint")
+	_check(FileAccess.get_sha256(f.meta) == profile, "preserved profile")
+
+
+func _test_P13_checkpoint_failure() -> void:
+	var f := _execution(13)
+	var active: Dictionary = f.op.dto.duplicate(true)
+	active.pending_txn = {}
+	active.run_status = "active"
+	_check(not f.repo.save_run_v5(f.seed, active).is_error(), "[P13] active slot")
+	f.run_ops.fail_methods[&"write_bytes_and_flush"] = true
+	_expect_unchanged(f, "checkpoint_failed")
+	f.run_ops.fail_methods.clear()
+	_expect_execution(f, "applied", true)
+	_check(f.repo.get_save_count() == 2 and not f.repo.slot_is_occupied(f.seed),
+		"[P13] one active and one terminal checkpoint")
+	_check(f.store.load_meta().total_runs == 4, "[P13] retry committed once")
+
+
+func _test_P14_meta_failure() -> void:
+	var f := _execution(14)
+	var before := FileAccess.get_sha256(f.meta)
+	f.meta_ops.fail_methods[&"rename"] = true
+	_expect_execution(f, "meta_write_failed", false)
+	_check(FileAccess.get_sha256(f.meta) == before, "[P14] original profile survived")
+	var slot: Dictionary = f.repo.slot_state(f.seed)
+	_check(slot.ok and slot.pending.txn_id == f.op.txn_id and slot.dto.run_status == "finished",
+		"[P14] terminal evidence survived")
+	_check(FileAccess.get_file_as_bytes(f.path) ==
+		RunSaveRepositoryScript.serialize_canonical_bytes(f.op.dto), "[P14] frozen bytes")
+	f.meta_ops.fail_methods.clear()
+	f.run_ops.fail_methods[&"write_bytes_and_flush"] = true
+	_expect_execution(f, "applied", true)
+	_check(f.repo.get_save_count() == 1 and not f.repo.slot_is_occupied(f.seed),
+		"[P14] meta retry skipped the checkpoint")
+	_check(f.store.load_meta().total_runs == 4, "[P14] paid exactly once")
+
+
+func _test_P15_cleanup_failure() -> void:
+	var f := _execution(15)
+	f.run_ops.fail_methods[&"remove"] = true
+	var result := _expect_execution(f, "cleanup_pending", false)
+	_check(result.get("rewards_applied", false) and result.get("cleanup_pending", false),
+		"[P15] commit and cleanup distinguished")
+	_check(f.repo.has_run(f.seed) and f.store.load_meta().applied_meta_txn_id == f.op.txn_id,
+		"[P15] marker and checkpoint coexist")
+	var paid := FileAccess.get_sha256(f.meta)
+	f.run_ops.fail_methods.clear()
+	f.meta_ops.fail_methods[&"rename"] = true
+	_expect_execution(f, "cleanup_completed", true)
+	_check(FileAccess.get_sha256(f.meta) == paid and f.repo.get_save_count() == 1,
+		"[P15] cleanup alone")
+	_check(not f.repo.slot_is_occupied(f.seed), "[P15] terminal generation removed")
+
+
+func _test_P16_atomic_rewards() -> void:
+	var f := _execution(16)
+	var original := _theProfileFields(f.profile)
+	var swaps := int(f.meta_ops._calls.get(&"rename", 0))
+	var result := _expect_execution(f, "applied", true)
+	var profile: Object = f.store.load_meta()
+	_check(result.get("rewards_applied", false) and result.get("cleanup_completed", false),
+		"[P16] rewards and cleanup confirmed")
+	_check(int(f.meta_ops._calls.get(&"rename", 0)) == swaps + 2, "[P16] one preserve/swap")
+	_check(_theProfileFields(f.profile) == original, "[P16] live profile unchanged")
+	for key in Receipts.TARGET_NUMERIC_FIELDS:
+		_check(profile.get(key) == f.op.target[key], "[P16] absolute " + key)
+	_check(f.op.unlocked.size() == 1 and profile.unlocked_units.has(StringName(f.op.unlocked[0]))
+		and profile.unlocked_units.has(&"warrior"), "[P16] unlock union")
+	_check(profile.current_run_seed == 0 and profile.last_run_instance_id == f.op.run_instance_id,
+		"[P16] completed run pointer")
+	_check(profile.applied_meta_txn_id == f.op.txn_id and profile.applied_meta_receipts.size() == 1
+		and profile.applied_meta_receipts[0] == Receipts.make_receipt(f.op.txn_id, THE_KIND, f.op.target)
+		and profile.completed_run_instance_ids == [f.op.run_instance_id], "[P16] both proofs")
+
+
+func _test_P17_frozen_inputs() -> void:
+	var f := _execution(17, false)
+	var empty := RunEndProducerScript.new(f.producer.storage())
+	_check(empty.execute().get("state") == "not_prepared", "[P17] prepare required")
+	var expected: Dictionary = f.producer.prepared()
+	f.parts.map.visited.append(2)
+	_check(f.producer.prepared().dto == expected.dto, "[P17] no nested input aliases")
+	f.op.target.soul_currency = 99999
+	f.op.dto.pending_txn.txn_id = "1:1:0:end_run"
+	f.op.dto.pending_txn.target.unlocked_units.append("cleric")
+	_expect_execution(f, "applied", true)
+	var profile: Object = f.store.load_meta()
+	_check(profile.applied_meta_txn_id == expected.txn_id
+		and profile.soul_currency == expected.target.soul_currency
+		and profile.total_wins == 1 and profile.unlocked_units == f.profile.unlocked_units,
+		"[P17] defeat and frozen data survived caller mutation")
+
+
+func _test_P18_paid_noop() -> void:
+	var f := _execution(18)
+	_expect_execution(f, "applied", true)
+	var paid := FileAccess.get_sha256(f.meta)
+	f.meta_ops.fail_methods[&"rename"] = true
+	f.run_ops.fail_methods[&"write_bytes_and_flush"] = true
+	var result := _expect_execution(f, "already_applied", true)
+	_check(result.get("already_applied", false) and not result.get("rewards_applied", true),
+		"[P18] duplicate success reports no new payment")
+	_check(f.repo.get_save_count() == 1 and not f.repo.slot_is_occupied(f.seed)
+		and FileAccess.get_sha256(f.meta) == paid, "[P18] no resurrection or write")
+
+	f.meta_ops.fail_methods.clear()
+	var broken: Object = f.store.load_meta()
+	broken.applied_meta_receipts.clear()
+	_check(f.store.save_meta(broken), "[P18] remove payment proof")
+	_expect_execution(f, "receipt_conflict", false)
+	_check(not f.repo.slot_is_occupied(f.seed), "[P18] missing proof cannot recreate slot")
+
+
+func _test_P19_foreign_slots() -> void:
+	for mode in ["pending", "active", "changed_target", "other_slot"]:
+		var f := _execution(19)
+		var dto: Dictionary = f.op.dto.duplicate(true)
+		var slot_seed: int = f.seed
+		if mode == "active":
+			dto.pending_txn = {}
+			dto.run_status = "active"
+			dto.run_instance_id = "%d:4" % f.seed
+		elif mode == "changed_target":
+			dto.pending_txn.target.soul_currency += 1
+		else:
+			if mode == "other_slot":
+				slot_seed += 100
+				dto.seed = slot_seed
+				dto.run_id = "run_%d" % slot_seed
+				dto.run_instance_id = "%d:3" % slot_seed
+			dto.pending_txn.txn_id = "%s:1:end_run" % dto.run_instance_id
+		_check(not f.repo.save_run_v5(slot_seed, dto).is_error(), "[P19] fixture " + mode)
+		f.path = f.repo.run_path(slot_seed)
+		_expect_unchanged(f, "slot_conflict" if mode == "active" else "pending_conflict")
+		_check(f.repo.get_save_count() == 1, "[P19] no new checkpoint " + mode)
+
+
+func _test_P20_unreadable_data() -> void:
+	var f := _execution(20)
+	_check(not f.repo.save_run_v5(f.seed, f.op.dto).is_error(), "[P20] pending fixture")
+	f.run_ops.fail_methods[&"read_bytes"] = true
+	_expect_unchanged(f, "slot_unreadable")
+	f.run_ops.fail_methods.clear()
+	f.meta_ops.fail_methods[&"read_bytes"] = true
+	_expect_unchanged(f, "meta_unreadable")
+	f.meta_ops.fail_methods.clear()
+	var before := FileAccess.get_sha256(f.path)
+	_check(DirAccess.remove_absolute(ProjectSettings.globalize_path(f.meta)) == OK,
+		"[P20] remove reserved profile")
+	_expect_execution(f, "meta_unreadable", false)
+	_check(not FileAccess.file_exists(f.meta) and FileAccess.get_sha256(f.path) == before,
+		"[P20] missing profile not recreated")
+
+	var gated := _execution(20, true, true)
+	gated.store.fail_gate = true
+	var initial := FileAccess.get_sha256(gated.meta)
+	_expect_execution(gated, "meta_unreadable", false)
+	_check(gated.repo.has_run(gated.seed) and FileAccess.get_sha256(gated.meta) == initial,
+		"[P20] failed commit read preserved the pending and original profile")
+	_expect_execution(gated, "applied", true)
+	_check(gated.repo.get_save_count() == 1, "[P20] retry used existing pending")
+
+
+func _test_P21_payment_evidence() -> void:
+	for mode in ["receipt", "digest", "duplicate", "completion", "marker", "completed"]:
+		var f := _execution(21)
+		_check(not f.repo.save_run_v5(f.seed, f.op.dto).is_error(), "[P21] terminal slot")
+		var paid := Recovery.apply_absolute(f.profile, f.op.target, f.op.txn_id)
+		var profile: Object = Recovery.apply_completion_proof(
+			paid, f.op.run_instance_id, "finished").profile
+		profile.current_run_seed = 0
+		match mode:
+			"receipt":
+				profile.applied_meta_receipts.clear()
+			"digest":
+				profile.applied_meta_receipts[0].target_digest = "wrong"
+			"duplicate":
+				var extra: Dictionary = profile.applied_meta_receipts[0].duplicate(true)
+				extra.kind = "treasure"
+				profile.applied_meta_receipts.append(extra)
+			"completion":
+				profile.completed_run_instance_ids.clear()
+			"marker":
+				profile.applied_meta_txn_id = ""
+			"completed":
+				profile.applied_meta_txn_id = ""
+				profile.applied_meta_receipts.clear()
+		_check(f.store.save_meta(profile), "[P21] altered " + mode)
+		var expected := "receipt_conflict"
+		if mode == "completion":
+			expected = "missing_completion"
+		elif mode == "marker":
+			expected = "marker_conflict"
+		elif mode == "completed":
+			expected = "already_completed"
+		_expect_unchanged(f, expected)
+
+
+func _test_P22_other_pointer() -> void:
+	var f := _execution(22)
+	var fresh: Object = f.store.load_meta()
+	fresh.current_run_seed = 444
+	fresh.total_units_killed = 987
+	fresh.unlocked_units.append(&"goblin")
+	_check(f.store.save_meta(fresh), "[P22] profile changed after preparation")
+	_expect_execution(f, "applied", true)
+	var after: Object = f.store.load_meta()
+	_check(after.current_run_seed == 444 and after.total_units_killed == 987
+		and after.unlocked_units.has(&"goblin") and after.total_runs == 4,
+		"[P22] committed from the current durable profile")
+
+	var gated := _execution(22, true, true)
+	_expect_execution(gated, "applied", true)
+	_check(gated.store.load_meta().total_units_killed == 654,
+		"[P22] committed from the read after checkpoint")
+
+
+# Simulate a change between the preflight read and the commit read. The
+# redirected read still loads the real isolated file through MetaStore.
+class _GateStore extends MetaStoreScript:
+	var reads := 0
+	var fail_gate := false
+
+	func load_meta() -> Object:
+		reads += 1
+		var loaded := super.load_meta()
+		if reads == 2:
+			if fail_gate:
+				return null
+			loaded.total_units_killed = 654
+		return loaded
